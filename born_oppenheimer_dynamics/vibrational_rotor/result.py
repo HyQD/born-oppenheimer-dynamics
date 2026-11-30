@@ -6,6 +6,68 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.special import sph_harm_y
+
+
+@dataclass(frozen=True)
+class VibrationalRotorSnapshot:
+    """Reduced nuclear amplitudes and optional first-order electronic dressing.
+
+    ``nuclear_state`` stores unweighted ``u_l(R)`` on ``radial_grid``.
+    ``dressing_coefficients`` stores ``c = -S^(1)`` in the body-fixed x, y,
+    z components, with shape ``(n_excited_states, n_R, 3)``.
+    """
+
+    time: float
+    nuclear_state: np.ndarray
+    radial_grid: np.ndarray
+    ell: np.ndarray
+    dressing_coefficients: np.ndarray | None = None
+    dressing_state_labels: tuple[str, ...] = ()
+
+    def born_huang_channels(self, theta, *, body_azimuth=0.0):
+        r"""Evaluate physical channel amplitudes on polar angles in radians.
+
+        The output has shape ``(1 + n_excited_states, n_R, n_theta)`` and
+        starts with the electronic ground channel. ``body_azimuth`` is the
+        final rotation about the molecular axis in the z-y-z Euler convention.
+        The default puts the field in the body-fixed x-z plane.
+
+        Applying the exponential of the first-order anti-Hermitian generator
+        preserves the local electronic norm. The generator itself is first
+        order in the field.
+        """
+        angles = np.asarray(theta)
+        if (
+            angles.ndim > 1
+            or angles.dtype.kind not in "iuf"
+            or not np.all(np.isfinite(angles))
+            or np.any((angles < 0) | (angles > np.pi))
+        ):
+            raise ValueError("theta must contain finite polar angles in [0, pi].")
+        angles = np.atleast_1d(angles)
+        azimuth = np.asarray(body_azimuth)
+        if (
+            azimuth.ndim != 0
+            or azimuth.dtype.kind not in "iuf"
+            or not np.isfinite(azimuth)
+        ):
+            raise ValueError("body_azimuth must be a finite real scalar.")
+
+        harmonics = sph_harm_y(self.ell[:, None], 0, angles[None, :], 0.0)
+        nuclear = (self.nuclear_state.T @ harmonics) / self.radial_grid[:, None]
+        if self.dressing_coefficients is None:
+            return nuclear[None, :, :]
+
+        sin_theta = np.sin(angles)
+        direction = np.array(
+            (-sin_theta * np.cos(azimuth), sin_theta * np.sin(azimuth), np.cos(angles))
+        )
+        admixture = self.dressing_coefficients @ direction
+        magnitude = np.linalg.norm(admixture, axis=0)
+        ground = np.cos(magnitude) * nuclear
+        excited = admixture * (np.sinc(magnitude / np.pi) * nuclear)
+        return np.concatenate((ground[None, :, :], excited), axis=0)
 
 
 @dataclass(frozen=True)
@@ -15,6 +77,8 @@ class VibrationalRotorResult:
     ``radial_probability[i]`` is the radial probability density at
     ``times[i]`` and is normalized with the FEM-DVR quadrature weights:
     ``radial_probability[i] @ radial_weights == norms[i]``.
+    Optional ``dressing_coefficients`` has axes ``(time, state, R, xyz)``.
+    ``snapshots`` holds the nuclear and electronic factors at requested times.
     """
 
     times: np.ndarray
@@ -35,6 +99,9 @@ class VibrationalRotorResult:
     ell: np.ndarray
     time_step: float
     n_steps: int
+    dressing_coefficients: np.ndarray | None = None
+    dressing_state_labels: tuple[str, ...] = ()
+    snapshots: tuple[VibrationalRotorSnapshot, ...] = ()
 
     @property
     def expec_r(self):
@@ -58,6 +125,19 @@ class VibrationalRotorResult:
 
     def save(self, path):
         """Save all result arrays to a compressed NPZ file."""
+        optional = {}
+        if self.dressing_coefficients is not None:
+            optional["dressing_coefficients"] = self.dressing_coefficients
+            optional["dressing_state_labels"] = np.asarray(self.dressing_state_labels)
+        if self.snapshots:
+            optional["snapshot_times"] = np.asarray([s.time for s in self.snapshots])
+            optional["snapshot_nuclear_states"] = np.stack(
+                [s.nuclear_state for s in self.snapshots]
+            )
+            if self.dressing_coefficients is not None:
+                optional["snapshot_dressing_coefficients"] = np.stack(
+                    [s.dressing_coefficients for s in self.snapshots]
+                )
         np.savez_compressed(
             Path(path),
             times=self.times,
@@ -78,4 +158,5 @@ class VibrationalRotorResult:
             ell=self.ell,
             time_step=self.time_step,
             n_steps=self.n_steps,
+            **optional,
         )

@@ -84,6 +84,14 @@ The archive contains numerical diagnostics and metadata describing the basis,
 backend, geometry, response method, and thresholds. It does not use pickled
 Python objects.
 
+Set `include_transitions=True` to also retain state-resolved excitation
+energies and signed body-fixed transition dipoles. This optional data is
+stored in `data.transitions` and carried into the converted surfaces for
+[field-dressed vibrational-rotor snapshots](vibrational_rotor.md#field-dressed-wavefunction-snapshots).
+The backend tracks real $\Sigma_u^+$ and $\Pi_u$ channels by orbital overlap
+between adjacent geometries. `minimum_transition_tracking_overlap` in the
+diagnostics can help identify where the electronic radial grid needs refinement.
+
 ## Resonance and continuum limitations
 
 The dynamic tensor is real and undamped. A finite GTO basis discretizes

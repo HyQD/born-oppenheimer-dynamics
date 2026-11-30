@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from numbers import Real
 
@@ -12,8 +12,9 @@ from scipy.linalg import eigh
 
 from .._rotor import RotorFieldInteraction, angular_momenta, select_angular_sector
 from .angular import rotor_angular_operators
+from .dressing import ElectronicDressing
 from .propagator import SplitCrankNicolson
-from .result import VibrationalRotorResult
+from .result import VibrationalRotorResult, VibrationalRotorSnapshot
 from .surfaces import DiatomicSurfaces
 from .systems import DiatomicMolecule
 
@@ -458,13 +459,85 @@ class VibrationalRotorDiatomic:
         reduced_radial_state = state / self._sqrt_weights[None, :]
         return np.sum(np.abs(reduced_radial_state) ** 2, axis=0)
 
-    def run(self, *, progress=False) -> VibrationalRotorResult:
-        """Propagate the initial state and return sampled observables."""
+    def _snapshot_steps(self, snapshot_times):
+        steps = set()
+        for time in snapshot_times:
+            time = _finite_real(time, "snapshot time")
+            position = (time - self.initial_time) / self.time_step
+            tolerance = min(
+                0.25,
+                max(1e-9, 8 * np.finfo(float).eps * abs(time) / self.time_step),
+            )
+            if (
+                not -tolerance <= position <= self.n_steps + tolerance
+                or abs(position - round(position)) > tolerance
+            ):
+                raise ValueError(
+                    f"Snapshot time {time:.12g} is not on the propagation time grid."
+                )
+            steps.add(round(position))
+        return steps
+
+    def run(
+        self,
+        *,
+        progress=False,
+        sample_dressing=False,
+        snapshot_times=(),
+        complex_envelope=None,
+    ) -> VibrationalRotorResult:
+        """Propagate the initial state and return sampled observables.
+
+        With ``sample_dressing=True``, sample the first-order electronic dressing
+        at the observable times and include it in each requested snapshot.
+        Electronic transition data and the response frequency come from
+        ``surfaces``. ``complex_envelope(t)`` may supply a custom representation
+        of the real dynamic field as ``Re(envelope(t) * exp(-i*omega*t))``.
+        ``snapshot_times`` must lie on the actual propagation grid. Snapshots
+        can also be requested between ordinary observable samples.
+        """
+        if not isinstance(sample_dressing, (bool, np.bool_)):
+            raise TypeError("sample_dressing must be a boolean.")
+        if complex_envelope is not None and not sample_dressing:
+            raise ValueError("complex_envelope requires sample_dressing=True.")
+        snapshot_steps = self._snapshot_steps(snapshot_times)
         state = self.initial_state.copy()
         indices = list(range(0, self.n_steps + 1, self.sample_interval))
         if indices[-1] != self.n_steps:
             indices.append(self.n_steps)
-        sample_set = set(indices)
+        sample_indices = {step: index for index, step in enumerate(indices)}
+        dressing = None
+        dressing_samples = None
+        state_labels = ()
+        if sample_dressing:
+            transitions = self.surfaces.transitions
+            if transitions is None:
+                raise ValueError("Electronic transition data are required for dressing.")
+            electronic_metadata = self.surfaces.metadata.get("electronic_structure", {})
+            if not isinstance(electronic_metadata, Mapping):
+                electronic_metadata = {}
+            options = {
+                key: electronic_metadata[key]
+                for key in (
+                    "resonance_atol",
+                    "resonance_rtol",
+                    "transition_strength_threshold",
+                )
+                if key in electronic_metadata
+            }
+            dressing = ElectronicDressing(
+                transitions,
+                frequency=self.surfaces.response_frequency,
+                complex_envelope=complex_envelope,
+                **options,
+            ).prepare(self.r, self.fields, self.electric_field)
+            state_labels = transitions.state_labels
+            dressing_samples = np.empty(
+                (len(indices), len(state_labels), len(self.r), 3), dtype=np.complex128
+            )
+        snapshots = []
+        radial_grid = self.r.copy()
+        ell = self.ell.copy()
         sampled = {
             "times": [],
             "electric_field": [],
@@ -482,6 +555,26 @@ class VibrationalRotorDiatomic:
 
         def record(step, iterations, residual, method):
             time = self.initial_time + step * self.time_step
+            sample_index = sample_indices.get(step)
+            coefficients = None
+            if dressing is not None:
+                coefficients = dressing(time)
+                if sample_index is not None:
+                    dressing_samples[sample_index] = coefficients
+                    coefficients = dressing_samples[sample_index]
+            if step in snapshot_steps:
+                snapshots.append(
+                    VibrationalRotorSnapshot(
+                        time=time,
+                        nuclear_state=state / self._sqrt_weights[None, :],
+                        radial_grid=radial_grid,
+                        ell=ell,
+                        dressing_coefficients=coefficients,
+                        dressing_state_labels=state_labels,
+                    )
+                )
+            if sample_index is None:
+                return
             (
                 norm,
                 mean_r,
@@ -514,7 +607,7 @@ class VibrationalRotorDiatomic:
         for step in iterator:
             time = self.initial_time + step * self.time_step
             state, diagnostics = self.propagator.step(state, time)
-            if step + 1 in sample_set:
+            if step + 1 in sample_indices or step + 1 in snapshot_steps:
                 record(
                     step + 1,
                     diagnostics.iterations,
@@ -540,9 +633,12 @@ class VibrationalRotorDiatomic:
             residual_norms=np.asarray(sampled["residual_norms"]),
             solver_methods=np.asarray(sampled["solver_methods"]),
             final_state=state / self._sqrt_weights[None, :],
-            radial_grid=self.r.copy(),
+            radial_grid=radial_grid,
             radial_weights=self.radial_weights.copy(),
-            ell=self.ell.copy(),
+            ell=ell,
             time_step=self.time_step,
             n_steps=self.n_steps,
+            dressing_coefficients=dressing_samples,
+            dressing_state_labels=state_labels,
+            snapshots=tuple(snapshots),
         )

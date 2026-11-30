@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 from electromagnetic_fields.dipole_fields import SineSquareLaser
 
+from born_oppenheimer_dynamics import ElectronicTransitions
 from born_oppenheimer_dynamics.vibrational_rotor import (
     CubicCAP,
     DiatomicMolecule,
@@ -78,6 +79,82 @@ def test_field_free_ground_state_uses_even_sector_and_stays_stationary(
             result.expectation_r_cos_theta_squared,
         )
     assert set(result.solver_methods[1:]) == {"field-free"}
+
+
+def test_dressing_and_off_stride_snapshots(distance, tmp_path):
+    dipoles = np.broadcast_to(np.eye(3), (len(distance), 3, 3))
+    transitions = ElectronicTransitions(
+        distance, np.full((len(distance), 3), 2.0), dipoles, ("x", "y", "z")
+    )
+    surfaces = DiatomicSurfaces(
+        distance,
+        0.1 * (distance - 2.0) ** 2,
+        polarizability_parallel=np.ones_like(distance),
+        polarizability_perpendicular=np.ones_like(distance),
+        transitions=transitions,
+        response_frequency=0.0,
+    )
+    calculation = VibrationalRotorDiatomic(
+        ("H-1", "H-1"),
+        surfaces,
+        r_max=6.0,
+        n_elements=2,
+        n_points=5,
+        l_max=2,
+        fields=lambda t: 0.1 + t,
+        final_time=0.2,
+        time_step=0.05,
+        sample_interval=2,
+    )
+
+    result = calculation.run(sample_dressing=True, snapshot_times=(0.05, 0.2))
+    bare = calculation.run(snapshot_times=(0.05,))
+    np.testing.assert_allclose(result.times, [0.0, 0.1, 0.2])
+    assert result.dressing_state_labels == ("x", "y", "z")
+    assert result.dressing_coefficients.shape == (3, 3, len(result.radial_grid), 3)
+    np.testing.assert_allclose(
+        result.dressing_coefficients[:, 0, :, 0],
+        np.broadcast_to(result.electric_field[:, None] / 2, (3, len(result.radial_grid))),
+    )
+    np.testing.assert_array_equal(result.final_state, bare.final_state)
+    assert result.snapshots[0].time == pytest.approx(0.05)
+    np.testing.assert_allclose(result.snapshots[0].dressing_coefficients[2, :, 2], 0.075)
+    np.testing.assert_array_equal(result.snapshots[1].nuclear_state, result.final_state)
+
+    theta = [0, np.pi / 2, np.pi]
+    bare_channels = bare.snapshots[0].born_huang_channels(theta)
+    channels = result.snapshots[0].born_huang_channels(theta)
+    np.testing.assert_allclose(channels[0], np.cos(0.075) * bare_channels[0])
+    np.testing.assert_allclose(
+        channels[1], -np.sin(0.075) * bare_channels[0] * np.sin(theta)
+    )
+    np.testing.assert_allclose(channels[2], 0.0)
+    np.testing.assert_allclose(
+        channels[3], np.sin(0.075) * bare_channels[0] * np.cos(theta)
+    )
+    np.testing.assert_allclose(
+        np.sum(abs(channels) ** 2, axis=0), abs(bare_channels[0]) ** 2
+    )
+    azimuth_channels = result.snapshots[0].born_huang_channels(
+        theta, body_azimuth=np.pi / 2
+    )
+    np.testing.assert_allclose(azimuth_channels[1], 0.0, atol=1e-17)
+    np.testing.assert_allclose(azimuth_channels[2], -channels[1])
+
+    path = tmp_path / "dressed_result.npz"
+    result.save(path)
+    with np.load(path, allow_pickle=False) as stored:
+        np.testing.assert_allclose(stored["snapshot_times"], [0.05, 0.2])
+        np.testing.assert_array_equal(
+            stored["dressing_coefficients"], result.dressing_coefficients
+        )
+        np.testing.assert_array_equal(
+            stored["snapshot_dressing_coefficients"][0],
+            result.snapshots[0].dressing_coefficients,
+        )
+
+    with pytest.raises(ValueError, match="not on the propagation time grid"):
+        calculation.run(snapshot_times=(0.06,))
 
 
 def test_heteronuclear_dipole_uses_full_sector(distance):
