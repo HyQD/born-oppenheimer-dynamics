@@ -11,14 +11,16 @@ components shared by them:
 - [H2+ electronic properties](h2plus_electronic_properties.md)
 - [Rigid-rotor model](rigid_rotor.md)
 - [Vibrational-rotor model](vibrational_rotor.md)
+- [Two-channel Born–Huang model](born_huang.md)
 - [Electric-field interaction](electric_fields.md)
 - [Crank–Nicolson time propagation](time_propagation.md)
 
 The high-level interfaces are designed around complete calculations:
 `RigidRotorDiatomic` propagates only the molecular orientation, whereas
 `VibrationalRotorDiatomic` propagates the internuclear coordinate and the
-orientation together. Both models currently assume an axisymmetric wavefunction
-and a linearly polarized electric field along the laboratory-fixed $z$ axis.
+orientation together. `BornHuangDiatomic` propagates coupled nuclear amplitudes
+on two electronic channels. These models assume a linearly polarized electric
+field along the laboratory-fixed $z$ axis and use an axisymmetric angular basis.
 
 Runnable calculations are available in the [`examples`](../examples) directory.
 

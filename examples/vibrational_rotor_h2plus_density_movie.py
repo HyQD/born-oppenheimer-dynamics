@@ -31,13 +31,8 @@ def movie_time_grid(final_time, omega, max_time_step=0.25):
     return time_step, steps_per_frame
 
 
-def sample_density_frames(calculation, snapshots):
-    """Return x-z sections of the electron and two-proton number densities."""
-    x = np.linspace(-4.0, 4.0, 49)
-    z = x.copy()
-    x_half, z_half = np.meshgrid(x[x >= 0], z)
-    electron_points = np.stack((x_half, np.zeros_like(x_half), z_half), axis=-1)
-
+def proton_plane_interpolants(grid, ell):
+    """Return axes and interpolation factors for a proton density plane."""
     proton_x = np.linspace(-2.0, 2.0, 101)
     proton_z = proton_x.copy()
     x_grid, z_grid = np.meshgrid(proton_x, proton_z)
@@ -48,11 +43,24 @@ def sample_density_frames(calculation, snapshots):
     theta = np.arccos(cos_theta)
     # Each proton lies at ±R/2. Use the limit of u_0(R)/R at the origin.
     bond_length = np.where(radius > 0, 2 * radius, 1e-6)
-    radial = calculation.grid.interpolation_matrix(bond_length)[:, 1:-1]
+    radial = grid.interpolation_matrix(bond_length)[:, 1:-1]
     radial /= bond_length[:, None]
+    harmonics = sph_harm_y(ell[:, None], 0, theta[None, :], 0.0)
+    harmonics[:, radius == 0] = (ell[:, None] == 0) / np.sqrt(4 * np.pi)
+    return proton_x, proton_z, radial, harmonics
+
+
+def sample_density_frames(calculation, snapshots):
+    """Return x-z sections of the electron and two-proton number densities."""
+    x = np.linspace(-4.0, 4.0, 49)
+    z = x.copy()
+    x_half, z_half = np.meshgrid(x[x >= 0], z)
+    electron_points = np.stack((x_half, np.zeros_like(x_half), z_half), axis=-1)
+
+    proton_x, proton_z, radial, harmonics = proton_plane_interpolants(
+        calculation.grid, calculation.ell
+    )
     ell = calculation.ell[:, None]
-    harmonics = sph_harm_y(ell, 0, theta[None, :], 0.0)
-    harmonics[:, radius == 0] = (ell == 0) / np.sqrt(4 * np.pi)
 
     electronic_density = []
     proton_density = []
@@ -67,7 +75,7 @@ def sample_density_frames(calculation, snapshots):
         psi_minus = ((-1) ** ell * channel_values).sum(axis=0)
         # d³R = 8 d³r_p for either proton, and the two densities add.
         density = 8 * (np.abs(psi_plus) ** 2 + np.abs(psi_minus) ** 2)
-        proton_density.append(density.reshape(x_grid.shape))
+        proton_density.append(density.reshape(len(proton_z), len(proton_x)))
 
     return dict(
         x=x,

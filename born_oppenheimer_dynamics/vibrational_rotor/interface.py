@@ -4,111 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from numbers import Real
 
 import numpy as np
-from grid_lib.pseudospectral_grids import FEMDVR, GaussLegendreLobatto, Linear_map
 from scipy.linalg import eigh
 
+from .._diatomic_grid import (
+    _finite_real,
+    _integer,
+    _positive_real,
+    evaluate_radial_cap,
+    make_radial_grid,
+    radial_kinetic_matrix,
+)
+from .._propagator import SplitCrankNicolson
 from .._rotor import RotorFieldInteraction, angular_momenta, select_angular_sector
-from .angular import rotor_angular_operators
+from .._rotor_angular import rotor_angular_operators
 from .dressing import ElectronicDressing
-from .propagator import SplitCrankNicolson
 from .result import VibrationalRotorResult, VibrationalRotorSnapshot
 from .surfaces import DiatomicSurfaces
 from .systems import DiatomicMolecule
-
-
-def _finite_real(value, name):
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a finite real scalar.")
-    if not np.isfinite(value):
-        raise ValueError(f"{name} must be a finite real scalar.")
-    return float(value)
-
-
-def _positive_real(value, name):
-    result = _finite_real(value, name)
-    if result <= 0:
-        raise ValueError(f"{name} must be positive.")
-    return result
-
-
-def _integer(value, name, minimum=0):
-    if isinstance(value, (bool, np.bool_)) or not isinstance(
-        value, (int, np.integer)
-    ):
-        raise TypeError(f"{name} must be an integer.")
-    if value < minimum:
-        raise ValueError(f"{name} must be at least {minimum}.")
-    return int(value)
-
-
-def _radial_grid(*, r_max, nodes, n_elements, element_size, n_points):
-    if nodes is None:
-        r_max = _positive_real(r_max, "r_max")
-        if element_size is not None:
-            element_size = _positive_real(element_size, "element_size")
-            element_count = r_max / element_size
-            rounded_count = round(element_count)
-            if rounded_count < 1 or not np.isclose(
-                element_count, rounded_count, rtol=0.0, atol=1e-12
-            ):
-                raise ValueError(
-                    "r_max must be an integer multiple of element_size."
-                )
-            if n_elements is not None and _integer(
-                n_elements, "n_elements", 1
-            ) != rounded_count:
-                raise ValueError(
-                    "n_elements must agree with r_max and element_size."
-                )
-            n_elements = rounded_count
-        else:
-            n_elements = 10 if n_elements is None else _integer(
-                n_elements, "n_elements", 1
-            )
-        boundaries = np.linspace(0.0, r_max, n_elements + 1)
-    else:
-        if element_size is not None:
-            raise ValueError("element_size cannot be combined with explicit nodes.")
-        boundaries = np.asarray(nodes)
-        if (
-            boundaries.ndim != 1
-            or len(boundaries) < 2
-            or np.iscomplexobj(boundaries)
-            or not np.all(np.isfinite(boundaries))
-            or boundaries[0] != 0
-            or np.any(np.diff(boundaries) <= 0)
-        ):
-            raise ValueError(
-                "nodes must be finite, increasing element boundaries starting at zero."
-            )
-        boundaries = boundaries.astype(float)
-        if r_max is not None and not np.isclose(
-            _positive_real(r_max, "r_max"), boundaries[-1], rtol=0, atol=1e-12
-        ):
-            raise ValueError("r_max must equal the final explicit node.")
-        if n_elements is not None and _integer(
-            n_elements, "n_elements", 1
-        ) != len(boundaries) - 1:
-            raise ValueError("n_elements must agree with the explicit nodes.")
-
-    count = len(boundaries) - 1
-    points = np.asarray(n_points)
-    if points.ndim == 0:
-        if isinstance(n_points, (bool, np.bool_)) or points.dtype.kind not in "iu":
-            raise TypeError("n_points must contain integers.")
-        points = np.full(count, int(points))
-    elif points.shape == (count,) and points.dtype.kind in "iu":
-        points = points.astype(int)
-    else:
-        raise ValueError("n_points must be one integer or one integer per element.")
-    if np.any(points < 3):
-        raise ValueError("Every element must contain at least three points.")
-    return FEMDVR(
-        boundaries, points, Linear_map, GaussLegendreLobatto, symmetrize=False
-    )
 
 
 @dataclass(frozen=True)
@@ -162,22 +76,7 @@ class VibrationalRotorDiatomic:
     while constructing a field-free rovibrational initial state.
     """
 
-    @staticmethod
-    def make_radial_grid(
-        *, r_max=None, nodes=None, n_elements=None, element_size=None, n_points=15
-    ):
-        """Build the FEM-DVR grid for tabulating electronic data at its nodes.
-
-        ``grid.r[1:-1]`` are the propagated interior nodes. Include the outer
-        endpoint ``grid.r[-1]`` when tabulating the electronic surfaces.
-        """
-        return _radial_grid(
-            r_max=r_max,
-            nodes=nodes,
-            n_elements=n_elements,
-            element_size=element_size,
-            n_points=n_points,
-        )
+    make_radial_grid = staticmethod(make_radial_grid)
 
     def __init__(
         self,
@@ -306,26 +205,7 @@ class VibrationalRotorDiatomic:
         )
 
     def _evaluate_cap(self, cap):
-        if cap is None:
-            return None
-        if not callable(cap):
-            raise TypeError("cap must be callable or None.")
-        r_max = float(self.grid.nodes[-1])
-        values = np.asarray(cap(self.r.copy(), r_max))
-        if values.shape != self.r.shape:
-            raise ValueError(
-                f"cap must return an array with shape {self.r.shape}, "
-                f"not {values.shape}."
-            )
-        if not np.all(np.isfinite(values)):
-            raise ValueError("cap must return finite values.")
-        values = np.asarray(values, dtype=np.complex128)
-        if np.any(values.imag > 0):
-            raise ValueError(
-                "The imaginary part of a complex absorbing potential must "
-                "be non-positive."
-            )
-        return values
+        return evaluate_radial_cap(cap, self.r, self.grid.nodes[-1])
 
     @staticmethod
     def _field_terms(fields):
@@ -361,15 +241,8 @@ class VibrationalRotorDiatomic:
         return max(ends)
 
     def _build_field_free_blocks(self):
-        derivative = np.asarray(self.grid.D2[1:-1, 1:-1], dtype=float)
-        weighted_derivative = (
-            self._sqrt_weights[:, None]
-            * derivative
-            / self._sqrt_weights[None, :]
-        )
-        weighted_derivative = 0.5 * (weighted_derivative + weighted_derivative.T)
         mass = self.molecule.reduced_mass
-        kinetic_radial = -weighted_derivative / (2 * mass)
+        kinetic_radial = radial_kinetic_matrix(self.grid, mass)
         blocks = np.empty((len(self.ell), len(self.r), len(self.r)))
         for index, angular_momentum in enumerate(self.ell):
             centrifugal = angular_momentum * (angular_momentum + 1) / (

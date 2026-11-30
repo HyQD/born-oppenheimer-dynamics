@@ -12,7 +12,8 @@ import numpy as np
 from scipy.linalg import eigh
 
 from .grids import radial_grid_from_range
-from .results import DiatomicElectronicData, _radial_grid
+from .results import DiatomicElectronicData, ElectronicOrbitals, _radial_grid
+from .sigma_channels import H2PlusSigmaChannels
 from .transition_tracking import _H2PlusTransitionTracker
 
 
@@ -530,6 +531,91 @@ def _off_diagonal_maximum(tensor):
     return np.max(np.abs(off_diagonal), axis=(-2, -1))
 
 
+def _resolve_radial_grid(radial_range, radial_grid):
+    if (radial_range is None) == (radial_grid is None):
+        raise ValueError("Supply exactly one of radial_range and radial_grid.")
+    if radial_grid is None:
+        return radial_grid_from_range(radial_range)
+    return _radial_grid(radial_grid)
+
+
+def compute_h2plus_gto_sigma_channels(
+    *,
+    basis,
+    radial_range=None,
+    radial_grid=None,
+    linear_dependence_threshold=1e-8,
+    include_orbitals=False,
+):
+    """Compute the phase-tracked 1s sigma_g and 2p sigma_u curves of H2+.
+
+    Energies include the nuclear repulsion. The signed transition dipole is
+    along the internuclear axis, oriented from the first H to the second H.
+    Specify either uniform ``radial_range`` or explicit ``radial_grid`` in
+    bohr. This electronic calculation takes no laser frequency.
+    ``include_orbitals=True`` retains the two orbital coefficient arrays
+    in the spherical AO basis with the same phase convention as the dipole.
+    """
+    distances = _resolve_radial_grid(radial_range, radial_grid)
+    if not isinstance(include_orbitals, (bool, np.bool_)):
+        raise TypeError("include_orbitals must be a boolean.")
+    backend = _H2PlusGTOBackend(
+        basis, linear_dependence_threshold=linear_dependence_threshold
+    )
+    energies = np.empty((len(distances), 2))
+    dipoles = np.empty(len(distances))
+    orbital_coefficients = []
+    previous_molecule = None
+    previous_coefficients = None
+    for i, radius in enumerate(distances):
+        point = backend.solve(radius, symmetry_adapted=True)
+        sigma_u = np.flatnonzero(point.symmetry_labels == "A1u")
+        if not sigma_u.size:
+            raise ValueError(
+                f"No sigma_u state survives AO filtering at R={radius:.12g} bohr."
+            )
+        excited = sigma_u[0]
+        coefficients = point.coefficients[:, [0, excited]]
+        if previous_molecule is None:
+            pivots = np.argmax(np.abs(coefficients), axis=0)
+            phases = np.sign(coefficients[pivots, np.arange(2)])
+        else:
+            cross = backend._gto.intor_cross(
+                "int1e_ovlp", previous_molecule, point.molecule
+            )
+            overlaps = np.diag(previous_coefficients.T @ cross @ coefficients)
+            phases = np.where(overlaps < 0, -1, 1)
+        previous_molecule = point.molecule
+        previous_coefficients = coefficients * phases
+        if include_orbitals:
+            orbital_coefficients.append(previous_coefficients)
+
+        gap = point.orbital_energies[excited] - point.orbital_energies[0]
+        energies[i] = point.electronic_energy, point.electronic_energy + gap
+        dipoles[i] = point.dipole_matrix[2, excited, 0] * phases[0] * phases[1]
+
+    orbitals = None
+    if include_orbitals:
+        orbitals = ElectronicOrbitals(
+            distances,
+            np.stack(orbital_coefficients),
+            H2PlusSigmaChannels.state_labels[1:],
+            backend.basis_text,
+        )
+    return H2PlusSigmaChannels(
+        distances,
+        energies,
+        dipoles,
+        metadata={
+            "backend": "pyscf-gto-one-electron",
+            "geometry": "H 0 0 -R/2; H 0 0 R/2",
+            "basis": dict(backend.basis_metadata),
+            "linear_dependence_threshold": backend.linear_dependence_threshold,
+        },
+        electronic_orbitals=orbitals,
+    )
+
+
 def compute_h2plus_gto(
     *,
     basis,
@@ -552,13 +638,7 @@ def compute_h2plus_gto(
     and enables transition data. Supply either ``radial_range`` or an explicit
     increasing ``radial_grid`` of positive distances in bohr.
     """
-    if (radial_range is None) == (radial_grid is None):
-        raise ValueError("Supply exactly one of radial_range and radial_grid.")
-    radial_grid = (
-        radial_grid_from_range(radial_range)
-        if radial_grid is None
-        else _radial_grid(radial_grid)
-    )
+    radial_grid = _resolve_radial_grid(radial_range, radial_grid)
     frequency_values = _frequency_array(frequencies)
     transition_strength_threshold = _nonnegative_real(
         transition_strength_threshold, "transition_strength_threshold"
