@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .results import ElectronicTransitions
+from .results import ElectronicOrbitals, ElectronicTransitions
 
 
 # Real cylindrical harmonics fixed to the body-frame Cartesian axes.
@@ -17,7 +17,7 @@ _DIPOLE_SYMMETRIES = {
 class _H2PlusTransitionTracker:
     """Follow states within each symmetry using adjacent-geometry overlaps."""
 
-    def __init__(self, cross_integral):
+    def __init__(self, cross_integral, *, include_orbitals=False):
         self.cross_integral = cross_integral
         self.previous_point = None
         self.previous_channels = {}
@@ -25,6 +25,7 @@ class _H2PlusTransitionTracker:
         self.channel_names = []
         self.channel_counts = dict.fromkeys(_DIPOLE_SYMMETRIES, 0)
         self.rows = []
+        self.orbital_rows = [] if include_orbitals else None
         self.minimum_overlaps = []
 
     def record(self, point):
@@ -77,6 +78,12 @@ class _H2PlusTransitionTracker:
         self.previous_phases = phases
         self.minimum_overlaps.append(minimum_overlap)
         self.rows.append(row)
+        if self.orbital_rows is not None:
+            orbital_row = {0: coefficients[:, 0] * phases[0]}
+            for indices, slots in channels.values():
+                for orbital, slot in zip(indices, slots):
+                    orbital_row[slot + 1] = coefficients[:, orbital] * phases[orbital]
+            self.orbital_rows.append(orbital_row)
 
     def transitions(self, distance):
         if not self.channel_names:
@@ -98,3 +105,11 @@ class _H2PlusTransitionTracker:
                 distance[~present], distance[present], column[present]
             )
         return ElectronicTransitions(distance, gaps, dipoles, self.channel_names)
+
+    def orbitals(self, distance, basis_text):
+        n_ao = len(self.orbital_rows[0][0])
+        coefficients = np.zeros((len(distance), n_ao, 1 + len(self.channel_names)))
+        for radial_index, row in enumerate(self.orbital_rows):
+            for slot, vector in row.items():
+                coefficients[radial_index, :, slot] = vector
+        return ElectronicOrbitals(distance, coefficients, self.channel_names, basis_text)

@@ -11,7 +11,7 @@ from types import MappingProxyType
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from ..electronic_structure.results import ElectronicTransitions
+from ..electronic_structure.results import ElectronicOrbitals, ElectronicTransitions
 
 
 def _curve(values, name, size, *, optional=False):
@@ -48,6 +48,7 @@ class DiatomicSurfaces:
     clamped-nuclei electronic calculation is the body-fixed z axis.
     Optional ``transitions`` and ``response_frequency`` associate the curves
     with the electronic states and frequency used for wavefunction dressing.
+    Optional ``orbitals`` supply the corresponding orbitals for density sampling.
     """
 
     def __init__(
@@ -64,6 +65,7 @@ class DiatomicSurfaces:
         metadata=None,
         transitions=None,
         response_frequency=None,
+        orbitals=None,
     ):
         distance = np.asarray(internuclear_distance)
         if (
@@ -122,6 +124,18 @@ class DiatomicSurfaces:
             raise ValueError("response_frequency is required with transition data.")
         self.transitions = transitions
         self.response_frequency = response_frequency
+        if orbitals is not None:
+            if not isinstance(orbitals, ElectronicOrbitals):
+                raise TypeError("orbitals must be an ElectronicOrbitals instance.")
+            if (
+                transitions is None
+                or transitions.state_labels != orbitals.state_labels
+                or not np.array_equal(
+                    transitions.internuclear_distance, orbitals.internuclear_distance
+                )
+            ):
+                raise ValueError("orbitals must match the transition grid and state labels.")
+        self.orbitals = orbitals
 
     @property
     def r_min(self) -> float:

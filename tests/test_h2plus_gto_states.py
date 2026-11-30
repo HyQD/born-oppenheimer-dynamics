@@ -138,6 +138,7 @@ def test_tracked_transitions_reproduce_sum_over_states_across_a_rank_change(tmp_
     transitions = restored.transitions
 
     assert standard.transitions is None
+    assert restored.orbitals is None
     assert transitions.state_labels == data.transitions.state_labels
     assert np.ptp(data.diagnostics["retained_electronic_dimension"]) > 0
     np.testing.assert_array_equal(
@@ -168,6 +169,47 @@ def test_tracked_transitions_reproduce_sum_over_states_across_a_rank_change(tmp_
     )
     with pytest.raises(ValueError, match="cover the nuclear radial grid"):
         transitions.on_grid([0.01])
+
+
+def test_stored_orbitals_share_the_tracked_transition_gauge(tmp_path):
+    radii = np.array([0.05, 0.15, 0.25])
+    data = compute_h2plus_gto(
+        basis="aug-cc-pv5z", radial_grid=radii, include_orbitals=True
+    )
+    path = tmp_path / "orbitals.npz"
+    data.save(path)
+    restored = DiatomicElectronicData.from_npz(path)
+    orbitals = restored.orbitals
+
+    np.testing.assert_array_equal(orbitals.internuclear_distance, radii)
+    np.testing.assert_array_equal(orbitals.coefficients, data.orbitals.coefficients)
+    assert orbitals.basis_text == data.orbitals.basis_text
+    assert orbitals.state_labels == restored.transitions.state_labels
+    assert not orbitals.coefficients.flags.writeable
+    assert np.any(~np.any(orbitals.coefficients, axis=1))
+    np.testing.assert_array_equal(
+        orbitals.on_grid([np.nextafter(radii[0], 0.0), radii[-1]]).coefficients,
+        orbitals.coefficients[[0, -1]],
+    )
+    with pytest.raises(ValueError, match="interior radial nodes"):
+        orbitals.on_grid([0.1])
+
+    for radius, coefficients, dipoles in zip(
+        radii, orbitals.coefficients, restored.transitions.transition_dipoles
+    ):
+        molecule = orbitals.molecule_at_radius(radius)
+        present = np.any(coefficients, axis=0)
+        overlap = molecule.intor_symmetric("int1e_ovlp")
+        np.testing.assert_allclose(
+            coefficients.T @ overlap @ coefficients,
+            np.diag(present),
+            atol=1e-8,
+        )
+        position = molecule.intor_symmetric("int1e_r", comp=3)
+        reconstructed_dipoles = -np.einsum(
+            "an,kab,b->nk", coefficients[:, 1:], position, coefficients[:, 0]
+        )
+        np.testing.assert_allclose(reconstructed_dipoles, dipoles, atol=1e-10)
 
 
 @pytest.mark.parametrize("distance", [0.0, -1.0, np.inf, True])

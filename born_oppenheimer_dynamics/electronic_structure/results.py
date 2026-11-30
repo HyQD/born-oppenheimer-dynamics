@@ -12,7 +12,7 @@ import numpy as np
 
 
 _ARCHIVE_FORMAT = "born-oppenheimer-dynamics.diatomic-electronic-data"
-_ARCHIVE_VERSION = 2
+_ARCHIVE_VERSION = 3
 _FREQUENCY_MATCH_RTOL = 1e-12
 _FREQUENCY_MATCH_ATOL = 1e-14
 
@@ -55,6 +55,18 @@ def _radial_grid(values):
             "internuclear_distance must be positive and strictly increasing."
         )
     return distance
+
+
+def _state_labels(values):
+    labels = tuple(values)
+    if (
+        isinstance(values, str)
+        or not labels
+        or not all(isinstance(label, str) and label for label in labels)
+        or len(set(labels)) != len(labels)
+    ):
+        raise ValueError("state_labels must contain distinct nonempty strings.")
+    return labels
 
 
 def _freeze_json(value):
@@ -132,14 +144,7 @@ class ElectronicTransitions:
 
     def __post_init__(self):
         distance = _radial_grid(self.internuclear_distance)
-        labels = tuple(self.state_labels)
-        if (
-            isinstance(self.state_labels, str)
-            or not labels
-            or not all(isinstance(label, str) and label for label in labels)
-            or len(set(labels)) != len(labels)
-        ):
-            raise ValueError("state_labels must contain distinct nonempty strings.")
+        labels = _state_labels(self.state_labels)
         shape = (len(distance), len(labels))
         excitation_energies = _readonly_real_array(
             self.excitation_energies, "excitation_energies", shape
@@ -184,6 +189,92 @@ class ElectronicTransitions:
 
 
 @dataclass(frozen=True)
+class ElectronicOrbitals:
+    """H2+ body-fixed orbital coefficients in a spherical Gaussian AO basis.
+
+    ``coefficients`` has shape ``(n_R, n_AO, 1 + n_excited)`` in PySCF AO
+    order. The first orbital at each radius is the ground state. Excited
+    columns correspond to ``state_labels``; an all-zero column marks a
+    channel absent from the retained space at that geometry. ``basis_text``
+    is the hydrogen basis definition in NWChem format used for the solve.
+    """
+
+    internuclear_distance: np.ndarray
+    coefficients: np.ndarray
+    state_labels: tuple[str, ...]
+    basis_text: str
+
+    def __post_init__(self):
+        distance = _radial_grid(self.internuclear_distance)
+        labels = _state_labels(self.state_labels)
+        coefficients = _readonly_numeric_array(self.coefficients, "coefficients")
+        if (
+            coefficients.ndim != 3
+            or coefficients.shape[0] != len(distance)
+            or coefficients.shape[1] == 0
+            or coefficients.shape[2] != 1 + len(labels)
+        ):
+            raise ValueError(
+                "coefficients must have shape (n_R, n_AO, 1 + n_excited)."
+            )
+        if np.any(~np.any(coefficients[:, :, 0], axis=1)):
+            raise ValueError("Each geometry must have ground-state coefficients.")
+        if not isinstance(self.basis_text, str) or not self.basis_text.strip():
+            raise ValueError("basis_text must contain the hydrogen GTO basis definition.")
+        object.__setattr__(self, "internuclear_distance", distance)
+        object.__setattr__(self, "coefficients", coefficients)
+        object.__setattr__(self, "state_labels", labels)
+
+    def _indices(self, points):
+        source = self.internuclear_distance
+        upper = np.minimum(np.searchsorted(source, points), len(source) - 1)
+        lower = np.maximum(upper - 1, 0)
+        indices = np.where(
+            np.abs(source[lower] - points) < np.abs(source[upper] - points),
+            lower,
+            upper,
+        )
+        tolerance = 100 * np.finfo(float).eps * np.maximum(1.0, np.abs(points))
+        missing = np.abs(source[indices] - points) > tolerance
+        if np.any(missing):
+            missing_radius = points[np.flatnonzero(missing)[0]]
+            raise ValueError(
+                f"No stored electronic orbital coefficients at R={missing_radius:.12g} "
+                "bohr. Include the rotor's interior radial nodes in the electronic "
+                "radial_grid."
+            )
+        return indices
+
+    def on_grid(self, internuclear_distance) -> ElectronicOrbitals:
+        """Select coefficients at stored internuclear distances without interpolation."""
+        points = _radial_grid(internuclear_distance)
+        if np.array_equal(points, self.internuclear_distance):
+            return self
+        indices = self._indices(points)
+        return ElectronicOrbitals(
+            self.internuclear_distance[indices],
+            self.coefficients[indices],
+            self.state_labels,
+            self.basis_text,
+        )
+
+    def molecule_at_radius(self, distance):
+        """Rebuild the body-fixed PySCF molecule at a stored radius for AO evaluation."""
+        from .pyscf_gto import _molecule_from_basis_text
+
+        value = _readonly_real_array(distance, "distance", shape=())
+        if value <= 0:
+            raise ValueError("distance must be a positive scalar.")
+        index = self._indices(value.reshape(1))[0]
+        molecule = _molecule_from_basis_text(
+            self.internuclear_distance[index], self.basis_text
+        )
+        if molecule.nao != self.coefficients.shape[1]:
+            raise ValueError("The stored coefficients do not match the PySCF AO basis.")
+        return molecule
+
+
+@dataclass(frozen=True)
 class DiatomicElectronicData:
     """Electronic energies and response tensors sampled for a diatomic.
 
@@ -200,6 +291,7 @@ class DiatomicElectronicData:
     diagnostics: Mapping[str, np.ndarray] = field(default_factory=dict)
     metadata: Mapping[str, object] = field(default_factory=dict)
     transitions: ElectronicTransitions | None = None
+    orbitals: ElectronicOrbitals | None = None
 
     def __post_init__(self):
         distance = _radial_grid(self.internuclear_distance)
@@ -210,6 +302,16 @@ class DiatomicElectronicData:
                 )
             if not np.array_equal(distance, self.transitions.internuclear_distance):
                 raise ValueError("transitions must use the same internuclear_distance.")
+        if self.orbitals is not None:
+            if not isinstance(self.orbitals, ElectronicOrbitals):
+                raise TypeError("orbitals must be an ElectronicOrbitals instance.")
+            if not np.array_equal(distance, self.orbitals.internuclear_distance):
+                raise ValueError("orbitals must use the same internuclear_distance.")
+            if (
+                self.transitions is None
+                or self.orbitals.state_labels != self.transitions.state_labels
+            ):
+                raise ValueError("orbitals must use the same state labels as transitions.")
 
         frequencies = _readonly_real_array(self.frequencies, "frequencies")
         if frequencies.ndim != 1 or len(frequencies) == 0:
@@ -348,17 +450,21 @@ class DiatomicElectronicData:
             label=", ".join(label_parts),
             metadata=surface_metadata,
             transitions=self.transitions,
+            orbitals=self.orbitals,
             response_frequency=selected_frequency,
         )
 
     def save(self, path):
         """Save the result to a compressed, non-pickled NPZ archive."""
         names = list(self.diagnostics)
+        archive_version = 1
+        if self.transitions is not None:
+            archive_version = 2
+        if self.orbitals is not None:
+            archive_version = _ARCHIVE_VERSION
         payload = {
             "archive_format": np.asarray(_ARCHIVE_FORMAT),
-            "archive_version": np.asarray(
-                1 if self.transitions is None else _ARCHIVE_VERSION
-            ),
+            "archive_version": np.asarray(archive_version),
             "internuclear_distance": self.internuclear_distance,
             "frequencies": self.frequencies,
             "electronic_energy": self.electronic_energy,
@@ -384,6 +490,11 @@ class DiatomicElectronicData:
                 transition_energies=self.transitions.excitation_energies,
                 transition_dipoles=self.transitions.transition_dipoles,
                 transition_state_labels=np.asarray(self.transitions.state_labels),
+            )
+        if self.orbitals is not None:
+            payload.update(
+                orbital_coefficients=self.orbitals.coefficients,
+                orbital_basis_text=np.asarray(self.orbitals.basis_text),
             )
         np.savez_compressed(Path(path), **payload)
 
@@ -413,7 +524,7 @@ class DiatomicElectronicData:
                 raise ValueError(
                     f"Unsupported electronic-data archive format {archive_format!r}."
                 )
-            if version not in (1, _ARCHIVE_VERSION):
+            if version not in (1, 2, _ARCHIVE_VERSION):
                 raise ValueError(
                     f"Unsupported electronic-data archive version {version}."
                 )
@@ -471,6 +582,22 @@ class DiatomicElectronicData:
                     archive["transition_dipoles"],
                     archive["transition_state_labels"],
                 )
+            orbitals = None
+            if version >= 3:
+                missing_orbitals = {"orbital_coefficients", "orbital_basis_text"}.difference(
+                    archive.files
+                )
+                if missing_orbitals:
+                    raise ValueError(
+                        "Electronic-data archive is missing: "
+                        + ", ".join(sorted(missing_orbitals))
+                    )
+                orbitals = ElectronicOrbitals(
+                    distance,
+                    archive["orbital_coefficients"],
+                    transitions.state_labels,
+                    archive["orbital_basis_text"].item(),
+                )
             return cls(
                 internuclear_distance=distance,
                 frequencies=np.array(archive["frequencies"], copy=True),
@@ -481,4 +608,5 @@ class DiatomicElectronicData:
                 diagnostics=diagnostics,
                 metadata=metadata,
                 transitions=transitions,
+                orbitals=orbitals,
             )

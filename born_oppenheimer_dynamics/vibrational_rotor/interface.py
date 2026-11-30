@@ -162,6 +162,23 @@ class VibrationalRotorDiatomic:
     while constructing a field-free rovibrational initial state.
     """
 
+    @staticmethod
+    def make_radial_grid(
+        *, r_max=None, nodes=None, n_elements=None, element_size=None, n_points=15
+    ):
+        """Build the FEM-DVR grid for tabulating electronic data at its nodes.
+
+        ``grid.r[1:-1]`` are the propagated interior nodes. Include the outer
+        endpoint ``grid.r[-1]`` when tabulating the electronic surfaces.
+        """
+        return _radial_grid(
+            r_max=r_max,
+            nodes=nodes,
+            n_elements=n_elements,
+            element_size=element_size,
+            n_points=n_points,
+        )
+
     def __init__(
         self,
         molecule,
@@ -195,7 +212,7 @@ class VibrationalRotorDiatomic:
 
         if r_max is None and nodes is None:
             r_max = surfaces.r_max
-        self.grid = _radial_grid(
+        self.grid = self.make_radial_grid(
             r_max=r_max,
             nodes=nodes,
             n_elements=n_elements,
@@ -494,7 +511,8 @@ class VibrationalRotorDiatomic:
         ``surfaces``. ``complex_envelope(t)`` may supply a custom representation
         of the real dynamic field as ``Re(envelope(t) * exp(-i*omega*t))``.
         ``snapshot_times`` must lie on the actual propagation grid. Snapshots
-        can also be requested between ordinary observable samples.
+        can also be requested between ordinary observable samples. They share
+        any electronic orbitals supplied with ``surfaces`` for density evaluation.
         """
         if not isinstance(sample_dressing, (bool, np.bool_)):
             raise TypeError("sample_dressing must be a boolean.")
@@ -537,6 +555,7 @@ class VibrationalRotorDiatomic:
             )
         snapshots = []
         radial_grid = self.r.copy()
+        radial_weights = self.radial_weights.copy()
         ell = self.ell.copy()
         sampled = {
             "times": [],
@@ -571,6 +590,8 @@ class VibrationalRotorDiatomic:
                         ell=ell,
                         dressing_coefficients=coefficients,
                         dressing_state_labels=state_labels,
+                        radial_weights=radial_weights,
+                        electronic_orbitals=self.surfaces.orbitals,
                     )
                 )
             if sample_index is None:
@@ -634,7 +655,7 @@ class VibrationalRotorDiatomic:
             solver_methods=np.asarray(sampled["solver_methods"]),
             final_state=state / self._sqrt_weights[None, :],
             radial_grid=radial_grid,
-            radial_weights=self.radial_weights.copy(),
+            radial_weights=radial_weights,
             ell=ell,
             time_step=self.time_step,
             n_steps=self.n_steps,

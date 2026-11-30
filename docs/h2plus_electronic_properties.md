@@ -92,6 +92,14 @@ The backend tracks real $\Sigma_u^+$ and $\Pi_u$ channels by orbital overlap
 between adjacent geometries. `minimum_transition_tracking_overlap` in the
 diagnostics can help identify where the electronic radial grid needs refinement.
 
+For real-space density calculations, `include_orbitals=True` also retains the
+GTO coefficients in the tracked electronic basis and includes the transition
+data. Use `radial_grid` in place of `radial_range` to supply a finite,
+positive, strictly increasing array of distances in bohr.
+See [electronic density at snapshots](vibrational_rotor.md#electronic-density-at-snapshots)
+for the workflow using the exact nuclear DVR nodes. PySCF evaluates the stored
+Gaussian basis functions at the requested electron positions.
+
 ## Resonance and continuum limitations
 
 The dynamic tensor is real and undamped. A finite GTO basis discretizes

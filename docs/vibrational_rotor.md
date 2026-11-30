@@ -210,3 +210,99 @@ See [`vibrational_rotor_h2plus_dressing.py`](../examples/vibrational_rotor_h2plu
 for a runnable 800 nm example with snapshots at the start, center, and end of
 the pulse.
 
+## Electronic density at snapshots
+
+For H2+, `snapshot.electronic_density(points)` evaluates the one-electron
+density in the laboratory frame, with the nuclear midpoint as the origin. It
+sums the electronic channels coherently to form the dressed wavefunction at
+each nuclear geometry, then integrates its squared magnitude over the nuclear
+coordinates.
+
+$$\rho_e(\mathbf r,t)=\int \left|\sum_n \chi_n(\mathbf R,t)\,\psi_n(\mathcal R_{\Omega}^{-1}\mathbf r;R)\right|^2R^2\,dR\,d\Omega.$$
+
+Here $\mathcal R_{\Omega}$ rotates the body frame into the laboratory frame for
+the molecular orientation $\Omega$. The density uses the FEM-DVR radial
+weights, Gauss–Legendre quadrature in $\cos\theta$, and evenly spaced azimuthal
+angles. Increase `n_theta` and `n_phi` to check angular quadrature convergence.
+The density is axisymmetric about laboratory $z$ in this model. Points are in
+bohr and the density is in bohr$^{-3}$. Integrating over the electron coordinate
+gives the nuclear survival probability, including norm loss when a CAP is used.
+
+Compute the GTO orbitals at the exact interior DVR nodes so that the orbital
+values and tracked transition data use the same phase convention at each node.
+Pass the same grid options to both the grid builder and rotor. Include the
+outer endpoint in the electronic calculation to cover the potential domain.
+
+```python
+grid_options = dict(r_max=4.0, element_size=1.0, n_points=(5, 9, 9, 9))
+grid = VibrationalRotorDiatomic.make_radial_grid(**grid_options)
+data = compute_h2plus_gto(
+    basis="cc-pVDZ",
+    radial_grid=grid.r[1:],
+    frequencies=0.057,
+    include_orbitals=True,
+)
+surfaces = data.to_diatomic_surfaces()
+```
+
+At a requested snapshot, pass Cartesian points with shape `(..., 3)`. The
+density has shape `points.shape[:-1]`. A bare nuclear snapshot with orbitals
+uses the field-free electronic ground channel.
+
+```python
+rho = snapshot.electronic_density(
+    [[0.0, 0.0, -1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    n_theta=24,
+    n_phi=32,
+)
+```
+
+Save the orbital data once with `data.save(...)` and the nuclear and dressing
+snapshots with `result.save(...)`. The snapshots share the orbital data in
+memory. The H2+ dressing example writes both archives and a lab-$z$ density
+cut at the start and center of the pulse.
+
+### H2+ alignment density movie
+
+Run from the repo root with the optional PySCF dependencies installed. The
+default QuickTime output uses FFmpeg on `PATH` or the optional Python package
+`imageio-ffmpeg`. The small GTO and DVR calculations can run efficiently with
+one thread.
+
+```sh
+PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/vibrational_rotor_h2plus_density_movie.py
+```
+
+The example uses the 800 nm alignment pulse from `vibrational_rotor_h2plus.py`
+and propagates to four times the pulse-end time. It uses cc-pVDZ dynamic
+polarizabilities and a 4-bohr nuclear box to stay below the one-photon crossing
+in the perturbative dressing. The calculation illustrates alignment within
+this radial domain.
+
+Pass `--static-polarizability` for the zero-frequency response in both the rotor
+Hamiltonian and the electronic dressing. The laser carrier, grid, and frame
+times are the same for both choices. The static output defaults to
+`workspace/h2plus_density_movie_static`.
+
+The script saves the orbital and rotor archives, samples the densities after
+propagation, and renders a QuickTime movie from `density_frames.npz`. Both panels are
+sections through the laboratory $x$–$z$ plane with the nuclear midpoint as
+origin. The proton number density includes both nuclei at $\pm\mathbf R/2$
+and integrates to twice the nuclear norm over all space. The electronic
+number density integrates to the nuclear norm. Frames are spaced uniformly in
+simulation time, at about four frames per optical cycle, throughout the run.
+The movie displays the actual simulation time for each frame and keeps the
+axes and color scales fixed throughout playback. The proton density uses a
+square-root color scale.
+
+Use `--frames-only` to stop after saving the numerical results or
+`--movie-format gif` to render with Pillow. To re-render the existing archive
+from the default output directory, run
+
+```sh
+python examples/plot_vibrational_rotor_h2plus_density.py \
+  workspace/h2plus_density_movie/density_frames.npz \
+  workspace/h2plus_density_movie/h2plus_alignment_density.mov
+```
+
