@@ -4,6 +4,10 @@ import numpy as np
 import pytest
 from scipy.linalg import eigh
 
+from born_oppenheimer_dynamics.electronic_structure import (
+    DiatomicElectronicData,
+    compute_h2plus_gto,
+)
 from born_oppenheimer_dynamics.electronic_structure.pyscf_gto import (
     _H2PlusGTOBackend,
     _canonical_eigh,
@@ -118,6 +122,52 @@ def test_aug_cc_pv5z_short_range_energy_and_linear_dependence():
     assert point.retained_electronic_dimension == 159
     assert point.orthonormality_error < 1e-8
     assert point.projected_eigenproblem_residual < 1e-7
+
+
+def test_tracked_transitions_reproduce_sum_over_states_across_a_rank_change(tmp_path):
+    options = {
+        "basis": "aug-cc-pv5z",
+        "radial_range": (0.05, 0.25, 0.1),
+        "frequencies": (0.0, 0.057),
+    }
+    data = compute_h2plus_gto(**options, include_transitions=True)
+    standard = compute_h2plus_gto(**options)
+    path = tmp_path / "transitions.npz"
+    data.save(path)
+    restored = DiatomicElectronicData.from_npz(path)
+    transitions = restored.transitions
+
+    assert standard.transitions is None
+    assert transitions.state_labels == data.transitions.state_labels
+    assert np.ptp(data.diagnostics["retained_electronic_dimension"]) > 0
+    np.testing.assert_array_equal(
+        transitions.transition_dipoles, data.transitions.transition_dipoles
+    )
+    np.testing.assert_array_equal(
+        transitions.excitation_energies, data.transitions.excitation_energies
+    )
+    np.testing.assert_allclose(standard.polarizability, data.polarizability, atol=1e-11)
+
+    gaps = transitions.excitation_energies[None, :, :]
+    omega = data.frequencies[:, None, None]
+    response = np.einsum(
+        "frn,rni,rnj->frij",
+        2 * gaps / (gaps**2 - omega**2),
+        transitions.transition_dipoles,
+        transitions.transition_dipoles,
+    )
+    np.testing.assert_allclose(response, data.polarizability, atol=1e-12)
+    assert np.all(transitions.transition_dipoles[:, 0, 2] > 0) or np.all(
+        transitions.transition_dipoles[:, 0, 2] < 0
+    )
+    middle = transitions.on_grid([0.10])
+    np.testing.assert_allclose(
+        middle.transition_dipoles[0],
+        0.5 * (transitions.transition_dipoles[0] + transitions.transition_dipoles[1]),
+        atol=1e-15,
+    )
+    with pytest.raises(ValueError, match="cover the nuclear radial grid"):
+        transitions.on_grid([0.01])
 
 
 @pytest.mark.parametrize("distance", [0.0, -1.0, np.inf, True])

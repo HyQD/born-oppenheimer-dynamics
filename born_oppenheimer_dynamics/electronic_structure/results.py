@@ -12,7 +12,7 @@ import numpy as np
 
 
 _ARCHIVE_FORMAT = "born-oppenheimer-dynamics.diatomic-electronic-data"
-_ARCHIVE_VERSION = 1
+_ARCHIVE_VERSION = 2
 _FREQUENCY_MATCH_RTOL = 1e-12
 _FREQUENCY_MATCH_ATOL = 1e-14
 
@@ -42,6 +42,19 @@ def _readonly_numeric_array(values, name, shape=None):
     result = np.array(array, dtype=dtype, copy=True)
     result.setflags(write=False)
     return result
+
+
+def _radial_grid(values):
+    distance = _readonly_real_array(values, "internuclear_distance")
+    if distance.ndim != 1 or len(distance) == 0:
+        raise ValueError(
+            "internuclear_distance must be a non-empty one-dimensional array."
+        )
+    if np.any(distance <= 0) or np.any(np.diff(distance) <= 0):
+        raise ValueError(
+            "internuclear_distance must be positive and strictly increasing."
+        )
+    return distance
 
 
 def _freeze_json(value):
@@ -103,6 +116,74 @@ def _diagnostics(diagnostics):
 
 
 @dataclass(frozen=True)
+class ElectronicTransitions:
+    """Phase-consistent ground-to-excited transitions in atomic units.
+
+    Excitation energies have shape ``(n_R, n_states)``. Transition dipoles
+    are ground-to-excited matrix elements ``<n|mu|0>`` with shape
+    ``(n_R, n_states, 3)``, in the molecular Cartesian frame with z along
+    the bond. Each label identifies a channel throughout the radial grid.
+    """
+
+    internuclear_distance: np.ndarray
+    excitation_energies: np.ndarray
+    transition_dipoles: np.ndarray
+    state_labels: tuple[str, ...]
+
+    def __post_init__(self):
+        distance = _radial_grid(self.internuclear_distance)
+        labels = tuple(self.state_labels)
+        if (
+            isinstance(self.state_labels, str)
+            or not labels
+            or not all(isinstance(label, str) and label for label in labels)
+            or len(set(labels)) != len(labels)
+        ):
+            raise ValueError("state_labels must contain distinct nonempty strings.")
+        shape = (len(distance), len(labels))
+        excitation_energies = _readonly_real_array(
+            self.excitation_energies, "excitation_energies", shape
+        )
+        if np.any(excitation_energies <= 0):
+            raise ValueError("excitation_energies must be positive.")
+        transition_dipoles = _readonly_numeric_array(
+            self.transition_dipoles, "transition_dipoles", (*shape, 3)
+        )
+        object.__setattr__(self, "internuclear_distance", distance)
+        object.__setattr__(self, "excitation_energies", excitation_energies)
+        object.__setattr__(self, "transition_dipoles", transition_dipoles)
+        object.__setattr__(self, "state_labels", labels)
+
+    def on_grid(self, internuclear_distance) -> ElectronicTransitions:
+        """Linearly interpolate the transition data without extrapolating."""
+        points = _radial_grid(internuclear_distance)
+        source = self.internuclear_distance
+        if np.array_equal(points, source):
+            return self
+        tolerance = 100 * np.finfo(float).eps * max(1.0, source[-1])
+        if points[0] < source[0] - tolerance or points[-1] > source[-1] + tolerance:
+            raise ValueError(
+                "The electronic transition data must cover the nuclear radial "
+                f"grid. Data span [{source[0]:.12g}, {source[-1]:.12g}] bohr, "
+                f"grid spans [{points[0]:.12g}, {points[-1]:.12g}] bohr."
+            )
+
+        def interpolate(values):
+            columns = values.reshape(len(source), -1).T
+            interpolated = np.column_stack(
+                [np.interp(points, source, column) for column in columns]
+            )
+            return interpolated.reshape(len(points), *values.shape[1:])
+
+        return ElectronicTransitions(
+            points,
+            interpolate(self.excitation_energies),
+            interpolate(self.transition_dipoles),
+            self.state_labels,
+        )
+
+
+@dataclass(frozen=True)
 class DiatomicElectronicData:
     """Electronic energies and response tensors sampled for a diatomic.
 
@@ -118,19 +199,17 @@ class DiatomicElectronicData:
     polarizability: np.ndarray
     diagnostics: Mapping[str, np.ndarray] = field(default_factory=dict)
     metadata: Mapping[str, object] = field(default_factory=dict)
+    transitions: ElectronicTransitions | None = None
 
     def __post_init__(self):
-        distance = _readonly_real_array(
-            self.internuclear_distance, "internuclear_distance"
-        )
-        if distance.ndim != 1 or len(distance) == 0:
-            raise ValueError(
-                "internuclear_distance must be a non-empty one-dimensional array."
-            )
-        if np.any(distance <= 0) or np.any(np.diff(distance) <= 0):
-            raise ValueError(
-                "internuclear_distance must be positive and strictly increasing."
-            )
+        distance = _radial_grid(self.internuclear_distance)
+        if self.transitions is not None:
+            if not isinstance(self.transitions, ElectronicTransitions):
+                raise TypeError(
+                    "transitions must be an ElectronicTransitions instance."
+                )
+            if not np.array_equal(distance, self.transitions.internuclear_distance):
+                raise ValueError("transitions must use the same internuclear_distance.")
 
         frequencies = _readonly_real_array(self.frequencies, "frequencies")
         if frequencies.ndim != 1 or len(frequencies) == 0:
@@ -268,6 +347,8 @@ class DiatomicElectronicData:
             dipole=None,
             label=", ".join(label_parts),
             metadata=surface_metadata,
+            transitions=self.transitions,
+            response_frequency=selected_frequency,
         )
 
     def save(self, path):
@@ -275,7 +356,9 @@ class DiatomicElectronicData:
         names = list(self.diagnostics)
         payload = {
             "archive_format": np.asarray(_ARCHIVE_FORMAT),
-            "archive_version": np.asarray(_ARCHIVE_VERSION),
+            "archive_version": np.asarray(
+                1 if self.transitions is None else _ARCHIVE_VERSION
+            ),
             "internuclear_distance": self.internuclear_distance,
             "frequencies": self.frequencies,
             "electronic_energy": self.electronic_energy,
@@ -296,6 +379,12 @@ class DiatomicElectronicData:
                 for index, name in enumerate(names)
             }
         )
+        if self.transitions is not None:
+            payload.update(
+                transition_energies=self.transitions.excitation_energies,
+                transition_dipoles=self.transitions.transition_dipoles,
+                transition_state_labels=np.asarray(self.transitions.state_labels),
+            )
         np.savez_compressed(Path(path), **payload)
 
     @classmethod
@@ -324,7 +413,7 @@ class DiatomicElectronicData:
                 raise ValueError(
                     f"Unsupported electronic-data archive format {archive_format!r}."
                 )
-            if version != _ARCHIVE_VERSION:
+            if version not in (1, _ARCHIVE_VERSION):
                 raise ValueError(
                     f"Unsupported electronic-data archive version {version}."
                 )
@@ -362,10 +451,28 @@ class DiatomicElectronicData:
                 name: np.array(archive[f"diagnostic_{index}"], copy=True)
                 for index, name in enumerate(names)
             }
+            distance = archive["internuclear_distance"]
+            transitions = None
+            if version >= 2:
+                transition_keys = {
+                    "transition_energies",
+                    "transition_dipoles",
+                    "transition_state_labels",
+                }
+                missing_transitions = transition_keys.difference(archive.files)
+                if missing_transitions:
+                    raise ValueError(
+                        "Electronic-data archive is missing: "
+                        + ", ".join(sorted(missing_transitions))
+                    )
+                transitions = ElectronicTransitions(
+                    distance,
+                    archive["transition_energies"],
+                    archive["transition_dipoles"],
+                    archive["transition_state_labels"],
+                )
             return cls(
-                internuclear_distance=np.array(
-                    archive["internuclear_distance"], copy=True
-                ),
+                internuclear_distance=distance,
                 frequencies=np.array(archive["frequencies"], copy=True),
                 electronic_energy=np.array(
                     archive["electronic_energy"], copy=True
@@ -373,4 +480,5 @@ class DiatomicElectronicData:
                 polarizability=np.array(archive["polarizability"], copy=True),
                 diagnostics=diagnostics,
                 metadata=metadata,
+                transitions=transitions,
             )

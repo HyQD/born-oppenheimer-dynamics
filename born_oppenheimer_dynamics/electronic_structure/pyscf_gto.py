@@ -12,6 +12,7 @@ from scipy.linalg import eigh
 
 from .grids import radial_grid_from_range
 from .results import DiatomicElectronicData
+from .transition_tracking import _H2PlusTransitionTracker
 
 
 def _finite_positive_real(value, name):
@@ -45,7 +46,7 @@ class _CanonicalEigenproblem:
     orthogonal_coefficients: np.ndarray
 
 
-def _canonical_eigh(hamiltonian, overlap, threshold):
+def _canonical_eigh(hamiltonian, overlap, threshold, *, allow_empty=False):
     """Solve a generalized Hermitian eigenproblem after overlap filtering."""
     hamiltonian = np.asarray(hamiltonian)
     overlap = np.asarray(overlap)
@@ -72,7 +73,7 @@ def _canonical_eigh(hamiltonian, overlap, threshold):
     overlap = 0.5 * (overlap + overlap.T)
     overlap_eigenvalues, overlap_eigenvectors = eigh(overlap)
     retained = overlap_eigenvalues > threshold
-    if not np.any(retained):
+    if not np.any(retained) and not allow_empty:
         raise ValueError(
             "All AO combinations were removed by the linear-dependence "
             "threshold."
@@ -112,6 +113,40 @@ def _canonical_eigh(hamiltonian, overlap, threshold):
     return _CanonicalEigenproblem(*frozen)
 
 
+def _symmetry_eigh(hamiltonian, overlap, threshold, symmetry_blocks):
+    """Solve the cylindrical symmetry sectors separately, including Pi x/y."""
+    energies = []
+    coefficients = []
+    overlap_eigenvalues = []
+    retained_overlap_eigenvalues = []
+    labels = []
+    for label, block in symmetry_blocks:
+        solution = _canonical_eigh(
+            block.T @ hamiltonian @ block,
+            block.T @ overlap @ block,
+            threshold,
+            allow_empty=True,
+        )
+        energies.extend(solution.energies)
+        coefficients.append(block @ solution.coefficients)
+        overlap_eigenvalues.extend(solution.overlap_eigenvalues)
+        retained_overlap_eigenvalues.extend(solution.retained_overlap_eigenvalues)
+        labels.extend([label] * len(solution.energies))
+    order = np.argsort(energies, kind="stable")
+    if not len(order):
+        raise ValueError("All AO combinations were removed by the overlap threshold.")
+    labels = np.asarray(labels)[order]
+    if labels[0] != "A1g":
+        raise ValueError("The finite-basis H2+ ground state must have A1g symmetry.")
+    return (
+        np.asarray(energies)[order],
+        np.concatenate(coefficients, axis=1)[:, order],
+        np.asarray(overlap_eigenvalues),
+        np.asarray(retained_overlap_eigenvalues),
+        labels,
+    )
+
+
 @dataclass(frozen=True)
 class _H2PlusElectronicPoint:
     internuclear_distance: float
@@ -124,6 +159,9 @@ class _H2PlusElectronicPoint:
     retained_electronic_dimension: int
     orthonormality_error: float
     projected_eigenproblem_residual: float
+    molecule: object | None = None
+    coefficients: np.ndarray | None = None
+    symmetry_labels: np.ndarray | None = None
 
     def __post_init__(self):
         for name in ("orbital_energies", "dipole_matrix"):
@@ -178,6 +216,7 @@ class _H2PlusGTOBackend:
 
         self._gto = gto
         self._parsed_basis = parsed_basis
+        self._symmetry_blocks = None
         self.basis_metadata = MappingProxyType(
             {
                 "requested_name": basis,
@@ -191,7 +230,7 @@ class _H2PlusGTOBackend:
             }
         )
 
-    def build_molecule(self, internuclear_distance):
+    def build_molecule(self, internuclear_distance, *, symmetry_adapted=False):
         """Build a centered, one-electron H2+ PySCF molecule."""
         distance = _finite_positive_real(
             internuclear_distance, "internuclear_distance"
@@ -206,10 +245,11 @@ class _H2PlusGTOBackend:
             charge=1,
             spin=1,
             cart=False,
+            symmetry="Dooh" if symmetry_adapted else False,
             verbose=0,
         )
 
-    def solve(self, internuclear_distance):
+    def solve(self, internuclear_distance, *, symmetry_adapted=False):
         """Return the complete retained finite-basis spectrum at one distance."""
         integrals = self.ao_integrals(internuclear_distance)
         molecule = integrals.molecule
@@ -218,12 +258,31 @@ class _H2PlusGTOBackend:
         hamiltonian = integrals.hamiltonian
         position = integrals.position
 
-        solution = _canonical_eigh(
-            hamiltonian,
-            overlap,
-            self.linear_dependence_threshold,
-        )
-        coefficients = solution.coefficients
+        labels = None
+        if symmetry_adapted:
+            if self._symmetry_blocks is None:
+                # The same AO combinations carry each irrep at every R.
+                # Generate them where PySCF clearly resolves both centers.
+                reference = self.build_molecule(2.0, symmetry_adapted=True)
+                self._symmetry_blocks = tuple(
+                    zip(reference.irrep_name, reference.symm_orb)
+                )
+            energies, coefficients, overlap_eigenvalues, retained_values, labels = (
+                _symmetry_eigh(
+                    hamiltonian,
+                    overlap,
+                    self.linear_dependence_threshold,
+                    self._symmetry_blocks,
+                )
+            )
+        else:
+            solution = _canonical_eigh(
+                hamiltonian, overlap, self.linear_dependence_threshold
+            )
+            energies = solution.energies
+            coefficients = solution.coefficients
+            overlap_eigenvalues = solution.overlap_eigenvalues
+            retained_values = solution.retained_overlap_eigenvalues
         electronic_dipole = -np.einsum(
             "pi,xpq,qj->xij",
             coefficients,
@@ -235,41 +294,37 @@ class _H2PlusGTOBackend:
             electronic_dipole + electronic_dipole.transpose(0, 2, 1)
         )
 
-        identity = np.eye(len(solution.energies))
+        identity = np.eye(len(energies))
         orthonormality_error = np.linalg.norm(
             coefficients.T @ overlap @ coefficients - identity
         )
         residual = (
             hamiltonian @ coefficients
-            - (overlap @ coefficients) * solution.energies[None, :]
+            - (overlap @ coefficients) * energies[None, :]
         )
         projected_eigenproblem_residual = np.linalg.norm(
             coefficients.T @ residual
         )
-        discarded = (
-            len(solution.overlap_eigenvalues)
-            - len(solution.retained_overlap_eigenvalues)
-        )
+        discarded = len(overlap_eigenvalues) - len(retained_values)
 
         return _H2PlusElectronicPoint(
             internuclear_distance=distance,
             electronic_energy=float(
-                solution.energies[0] + molecule.energy_nuc()
+                energies[0] + molecule.energy_nuc()
             ),
-            orbital_energies=solution.energies,
+            orbital_energies=energies,
             dipole_matrix=electronic_dipole,
-            minimum_overlap_eigenvalue=float(
-                solution.overlap_eigenvalues[0]
-            ),
-            minimum_retained_overlap_eigenvalue=float(
-                solution.retained_overlap_eigenvalues[0]
-            ),
+            minimum_overlap_eigenvalue=float(np.min(overlap_eigenvalues)),
+            minimum_retained_overlap_eigenvalue=float(np.min(retained_values)),
             discarded_overlap_modes=discarded,
-            retained_electronic_dimension=len(solution.energies),
+            retained_electronic_dimension=len(energies),
             orthonormality_error=float(orthonormality_error),
             projected_eigenproblem_residual=float(
                 projected_eigenproblem_residual
             ),
+            molecule=molecule if symmetry_adapted else None,
+            coefficients=coefficients if symmetry_adapted else None,
+            symmetry_labels=labels,
         )
 
     def ao_integrals(self, internuclear_distance):
@@ -466,8 +521,13 @@ def compute_h2plus_gto(
     resonance_atol=1e-8,
     resonance_rtol=1e-6,
     progress=False,
+    include_transitions=False,
 ):
-    """Compute H2+ BO energies and undamped GTO polarizabilities."""
+    """Compute H2+ BO energies and undamped GTO polarizabilities.
+
+    With ``include_transitions=True``, also retain phase-tracked ground-to-
+    excited dipoles and gaps in the dipole-allowed cylindrical symmetry sectors.
+    """
     radial_grid = radial_grid_from_range(radial_range)
     frequency_values = _frequency_array(frequencies)
     transition_strength_threshold = _nonnegative_real(
@@ -481,10 +541,17 @@ def compute_h2plus_gto(
         )
     if not isinstance(progress, (bool, np.bool_)):
         raise TypeError("progress must be a boolean.")
+    if not isinstance(include_transitions, (bool, np.bool_)):
+        raise TypeError("include_transitions must be a boolean.")
 
     backend = _H2PlusGTOBackend(
         basis,
         linear_dependence_threshold=linear_dependence_threshold,
+    )
+    tracker = (
+        _H2PlusTransitionTracker(backend._gto.intor_cross)
+        if include_transitions
+        else None
     )
     n_frequency = len(frequency_values)
     n_distance = len(radial_grid)
@@ -514,7 +581,7 @@ def compute_h2plus_gto(
 
         iterator = enumerate(tqdm(radial_grid, desc="H2+ GTO properties"))
     for distance_index, distance in iterator:
-        point = backend.solve(distance)
+        point = backend.solve(distance, symmetry_adapted=include_transitions)
         threshold = -point.orbital_energies[0]
         if threshold <= 0:
             raise ValueError(
@@ -560,6 +627,8 @@ def compute_h2plus_gto(
             point.projected_eigenproblem_residual
         )
         ground_state_dipole[distance_index] = point.dipole_matrix[:, 0, 0]
+        if tracker is not None:
+            tracker.record(point)
         for frequency_index, values in enumerate(point_diagnostics):
             index = (frequency_index, distance_index)
             closest_transition_energy[index] = values[
@@ -633,6 +702,14 @@ def compute_h2plus_gto(
         "resonance_rtol": resonance_rtol,
         "response": "undamped sum over states",
     }
+    transitions = None
+    if tracker is not None:
+        transitions = tracker.transitions(radial_grid)
+        diagnostics["minimum_transition_tracking_overlap"] = tracker.minimum_overlaps
+        metadata["transition_tracking"] = (
+            "Real Dooh symmetry sectors matched by maximum adjacent AO overlap. "
+            "Absent retained-space channels have zero transition dipole."
+        )
     return DiatomicElectronicData(
         internuclear_distance=radial_grid,
         frequencies=frequency_values,
@@ -640,6 +717,7 @@ def compute_h2plus_gto(
         polarizability=polarizability,
         diagnostics=diagnostics,
         metadata=metadata,
+        transitions=transitions,
     )
 
 

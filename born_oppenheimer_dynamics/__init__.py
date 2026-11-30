@@ -2,6 +2,7 @@
 
 from .electronic_structure import (
     DiatomicElectronicData,
+    ElectronicTransitions,
     compute_h2plus_gto,
     compute_hydrogen_gto_polarizability,
     radial_grid_from_range,
@@ -14,6 +15,7 @@ from .vibrational_rotor import (
     RovibrationalState,
     VibrationalRotorDiatomic,
     VibrationalRotorResult,
+    VibrationalRotorSnapshot,
     h2plus_aug_cc_pv5z_surfaces,
 )
 
@@ -22,12 +24,14 @@ __all__ = [
     "DiatomicElectronicData",
     "DiatomicMolecule",
     "DiatomicSurfaces",
+    "ElectronicTransitions",
     "RovibrationalState",
     "RigidRotorDiatomic",
     "RigidRotorResult",
     "RotationalState",
     "VibrationalRotorDiatomic",
     "VibrationalRotorResult",
+    "VibrationalRotorSnapshot",
     "compute_h2plus_gto",
     "compute_hydrogen_gto_polarizability",
     "h2plus_aug_cc_pv5z_surfaces",

@@ -11,6 +11,8 @@ from types import MappingProxyType
 import numpy as np
 from scipy.interpolate import CubicSpline
 
+from ..electronic_structure.results import ElectronicTransitions
+
 
 def _curve(values, name, size, *, optional=False):
     if values is None and optional:
@@ -44,6 +46,8 @@ class DiatomicSurfaces:
 
     All quantities use atomic units. The molecular axis for the underlying
     clamped-nuclei electronic calculation is the body-fixed z axis.
+    Optional ``transitions`` and ``response_frequency`` associate the curves
+    with the electronic states and frequency used for wavefunction dressing.
     """
 
     def __init__(
@@ -58,6 +62,8 @@ class DiatomicSurfaces:
         beta_perpendicular=None,
         label=None,
         metadata=None,
+        transitions=None,
+        response_frequency=None,
     ):
         distance = np.asarray(internuclear_distance)
         if (
@@ -100,6 +106,22 @@ class DiatomicSurfaces:
         if not isinstance(metadata, Mapping):
             raise TypeError("metadata must be a mapping.")
         self.metadata = MappingProxyType(dict(metadata))
+        if transitions is not None and not isinstance(transitions, ElectronicTransitions):
+            raise TypeError("transitions must be an ElectronicTransitions instance.")
+        if response_frequency is not None:
+            frequency = np.asarray(response_frequency)
+            if (
+                frequency.ndim != 0
+                or frequency.dtype.kind not in "iuf"
+                or not np.isfinite(frequency)
+                or frequency < 0
+            ):
+                raise ValueError("response_frequency must be a non-negative real scalar.")
+            response_frequency = float(frequency)
+        elif transitions is not None:
+            raise ValueError("response_frequency is required with transition data.")
+        self.transitions = transitions
+        self.response_frequency = response_frequency
 
     @property
     def r_min(self) -> float:

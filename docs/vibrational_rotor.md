@@ -146,3 +146,67 @@ retained ℓ values, electric field, and iterative-solver diagnostics. Use
 See [`vibrational_rotor_h2plus.py`](../examples/vibrational_rotor_h2plus.py) for
 a complete calculation and plots.
 
+## Field-dressed wavefunction snapshots
+
+The optional electronic dressing follows the first-order Schrieffer–Wolff
+generator in Eq. (5.13) of *Effective rovibrational Hamiltonian for
+laser-induced alignment of H2+: a derivation based on a Schrieffer–Wolff-dressed
+product ansatz*. For an excitation energy $\Delta E_n(R)$ and body-fixed
+transition dipole $\boldsymbol\mu_{n0}(R)$, the three stored Cartesian
+coefficients are
+
+$$\mathbf c_n(R,t)=\boldsymbol\mu_{n0}(R)\left[\frac{\mathcal E(t)e^{-i\omega t}}{2[\Delta E_n(R)-\omega]}+\frac{\mathcal E^*(t)e^{i\omega t}}{2[\Delta E_n(R)+\omega]}\right].$$
+
+The physical field is the real scalar $E(t)=\operatorname{Re}[\mathcal E(t)e^{-i\omega t}]$.
+The carrier frequency must agree with the frequency selected for the
+polarizability surface. Gaussian, trigonometric-Gaussian, sine-square, and
+adiabatic pulses from `electromagnetic-fields` supply the carrier and envelope
+automatically. For a custom real field, supply a `complex_envelope(t)` callable
+to `run()` using the same convention. In the static response limit, the
+coefficients are $\boldsymbol\mu_{n0}(R) E(t)/\Delta E_n(R)$ and no envelope is
+needed. Use a weak, slowly varying, off-resonant pulse and electronic data
+covering every interior radial node.
+
+Compute the H2+ surfaces with `compute_h2plus_gto(..., include_transitions=True)`
+to retain the excitation energies and signed transition dipoles. Calling
+`data.to_diatomic_surfaces(frequency=omega)` supplies the matching transitions
+and polarizability to `VibrationalRotorDiatomic`. The sampled dressing depends
+only on the transition data, pulse, and grid and can be evaluated independently
+of the nuclear wavefunction. The dressing interpolates state-resolved gaps and
+dipoles linearly, while the rotor interpolates the tabulated polarizability
+with a cubic spline. Refine the electronic radial grid to converge both.
+
+```python
+middle_time = calculation.initial_time + (calculation.n_steps // 2) * calculation.time_step
+result = calculation.run(
+    sample_dressing=True,
+    snapshot_times=(calculation.initial_time, middle_time, calculation.final_time),
+)
+snapshot = result.snapshots[1]
+channels = snapshot.born_huang_channels(theta=[0.0, 0.5, 1.0])
+result.save("h2plus_vibrational_rotor_dressing.npz")
+```
+
+Snapshot times must coincide with propagation steps, including steps between
+regular samples. `result.dressing_coefficients` has shape
+`(n_samples, n_excited_states, n_R, 3)`, with state labels in
+`result.dressing_state_labels`. Each snapshot pairs its dressing coefficients
+with `snapshot.nuclear_state`, the unweighted reduced radial amplitudes
+$u_\ell(R,t)$. The NPZ archive contains both factors and the snapshot times.
+Snapshotting also works for bare nuclear calculations with `sample_dressing=False`.
+
+`snapshot.born_huang_channels(theta)` evaluates Eq. (5.19) with
+$\exp(-S^{(1)})$. It projects each $\mathbf c_n$ onto the laboratory-field
+direction in the body frame. With the default body azimuth, that direction is
+$(-\sin\theta,0,\cos\theta)$. The returned array has shape
+`(1 + n_excited_states, n_R, n_theta)`, starting with the ground channel.
+The electronic factor is normalized at each nuclear geometry and includes
+first-order excited-state admixtures. The channel amplitudes include the
+$1/R$ factor of the physical nuclear wavefunction. A real-space reconstruction
+also requires the corresponding electronic eigenfunctions in the same phase
+convention as the transition data.
+
+See [`vibrational_rotor_h2plus_dressing.py`](../examples/vibrational_rotor_h2plus_dressing.py)
+for a runnable 800 nm example with snapshots at the start, center, and end of
+the pulse.
+
