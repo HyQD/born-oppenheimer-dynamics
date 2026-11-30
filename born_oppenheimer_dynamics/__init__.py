@@ -2,6 +2,7 @@
 
 from .electronic_structure import (
     DiatomicElectronicData,
+    ElectronicOrbitals,
     ElectronicTransitions,
     compute_h2plus_gto,
     compute_hydrogen_gto_polarizability,
@@ -24,6 +25,7 @@ __all__ = [
     "DiatomicElectronicData",
     "DiatomicMolecule",
     "DiatomicSurfaces",
+    "ElectronicOrbitals",
     "ElectronicTransitions",
     "RovibrationalState",
     "RigidRotorDiatomic",

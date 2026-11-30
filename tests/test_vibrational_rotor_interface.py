@@ -2,7 +2,11 @@ import numpy as np
 import pytest
 from electromagnetic_fields.dipole_fields import SineSquareLaser
 
-from born_oppenheimer_dynamics import ElectronicTransitions
+from born_oppenheimer_dynamics import (
+    DiatomicElectronicData,
+    ElectronicTransitions,
+    compute_h2plus_gto,
+)
 from born_oppenheimer_dynamics.vibrational_rotor import (
     CubicCAP,
     DiatomicMolecule,
@@ -155,6 +159,40 @@ def test_dressing_and_off_stride_snapshots(distance, tmp_path):
 
     with pytest.raises(ValueError, match="not on the propagation time grid"):
         calculation.run(snapshot_times=(0.06,))
+
+
+def test_h2plus_snapshot_density_uses_archived_gto_orbitals(tmp_path):
+    grid_options = {"r_max": 4.0, "element_size": 2.0, "n_points": 5}
+    grid = VibrationalRotorDiatomic.make_radial_grid(**grid_options)
+    data = compute_h2plus_gto(
+        basis="sto-3g", radial_grid=grid.r[1:], include_orbitals=True
+    )
+    path = tmp_path / "electronic_orbitals.npz"
+    data.save(path)
+    restored = DiatomicElectronicData.from_npz(path)
+    calculation = VibrationalRotorDiatomic(
+        ("H-1", "H-1"),
+        restored.to_diatomic_surfaces(),
+        **grid_options,
+        l_max=2,
+        fields=lambda t: 0.02,
+        final_time=0.1,
+        time_step=0.05,
+        sample_interval=2,
+    )
+    dressed = calculation.run(sample_dressing=True, snapshot_times=(0.05, 0.1))
+    bare = calculation.run(snapshot_times=(0.05,))
+
+    assert dressed.snapshots[0].time == pytest.approx(0.05)
+    assert dressed.snapshots[0].electronic_orbitals is restored.orbitals
+    assert dressed.snapshots[1].electronic_orbitals is restored.orbitals
+    np.testing.assert_array_equal(dressed.snapshots[0].radial_weights, dressed.radial_weights)
+
+    points = np.array([[0.0, 0.0, -0.8], [0.0, 0.0, 0.8]])
+    bare_density = bare.snapshots[0].electronic_density(points)
+    dressed_density = dressed.snapshots[0].electronic_density(points)
+    np.testing.assert_allclose(bare_density[0], bare_density[1], rtol=1e-12)
+    assert dressed_density[0] > dressed_density[1] > 0.0
 
 
 def test_heteronuclear_dipole_uses_full_sector(distance):

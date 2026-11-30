@@ -5,10 +5,11 @@ from .pyscf_gto import (
     compute_h2plus_gto,
     compute_hydrogen_gto_polarizability,
 )
-from .results import DiatomicElectronicData, ElectronicTransitions
+from .results import DiatomicElectronicData, ElectronicOrbitals, ElectronicTransitions
 
 __all__ = [
     "DiatomicElectronicData",
+    "ElectronicOrbitals",
     "ElectronicTransitions",
     "compute_h2plus_gto",
     "compute_hydrogen_gto_polarizability",

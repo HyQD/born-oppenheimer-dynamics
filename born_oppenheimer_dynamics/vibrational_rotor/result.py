@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.special import sph_harm_y
+
+if TYPE_CHECKING:
+    from ..electronic_structure import ElectronicOrbitals
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,20 @@ class VibrationalRotorSnapshot:
     ell: np.ndarray
     dressing_coefficients: np.ndarray | None = None
     dressing_state_labels: tuple[str, ...] = ()
+    radial_weights: np.ndarray | None = None
+    electronic_orbitals: ElectronicOrbitals | None = None
+
+    def electronic_density(self, points, *, n_theta=24, n_phi=32):
+        """Sample the one-electron density at lab-frame Cartesian points in bohr.
+
+        Coordinates are relative to the nuclear midpoint and have shape
+        ``(..., 3)``. The output in inverse cubic bohr has shape ``(...)``.
+        The electronic orbitals must be available at every radial node.
+        The density retains the norm of the nuclear snapshot.
+        """
+        from .electronic_density import electronic_density
+
+        return electronic_density(self, points, n_theta=n_theta, n_phi=n_phi)
 
     def born_huang_channels(self, theta, *, body_azimuth=0.0):
         r"""Evaluate physical channel amplitudes on polar angles in radians.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.metadata import version
 from numbers import Real
 from types import MappingProxyType
@@ -11,7 +12,7 @@ import numpy as np
 from scipy.linalg import eigh
 
 from .grids import radial_grid_from_range
-from .results import DiatomicElectronicData
+from .results import DiatomicElectronicData, _radial_grid
 from .transition_tracking import _H2PlusTransitionTracker
 
 
@@ -33,6 +34,33 @@ def _load_optional_dependencies():
             'Install them with: python -m pip install -e ".[pyscf]".'
         ) from error
     return bse, gto
+
+
+def _build_h2plus_molecule(gto, basis, distance, *, symmetry_adapted=False):
+    return gto.M(
+        atom=[("H", (0.0, 0.0, -distance / 2)), ("H", (0.0, 0.0, distance / 2))],
+        basis={"H": basis},
+        unit="Bohr",
+        charge=1,
+        spin=1,
+        cart=False,
+        symmetry="Dooh" if symmetry_adapted else False,
+        verbose=0,
+    )
+
+
+@lru_cache(maxsize=8)
+def _parse_basis_text(basis_text):
+    try:
+        from pyscf import gto
+    except ImportError as error:
+        raise ImportError("Evaluating the stored GTO basis requires PySCF.") from error
+    return gto, gto.basis.parse(basis_text)
+
+
+def _molecule_from_basis_text(distance, basis_text):
+    gto, basis = _parse_basis_text(basis_text)
+    return _build_h2plus_molecule(gto, basis, distance)
 
 
 @dataclass(frozen=True)
@@ -216,6 +244,7 @@ class _H2PlusGTOBackend:
 
         self._gto = gto
         self._parsed_basis = parsed_basis
+        self.basis_text = basis_text
         self._symmetry_blocks = None
         self.basis_metadata = MappingProxyType(
             {
@@ -235,18 +264,8 @@ class _H2PlusGTOBackend:
         distance = _finite_positive_real(
             internuclear_distance, "internuclear_distance"
         )
-        return self._gto.M(
-            atom=[
-                ("H", (0.0, 0.0, -distance / 2)),
-                ("H", (0.0, 0.0, distance / 2)),
-            ],
-            basis={"H": self._parsed_basis},
-            unit="Bohr",
-            charge=1,
-            spin=1,
-            cart=False,
-            symmetry="Dooh" if symmetry_adapted else False,
-            verbose=0,
+        return _build_h2plus_molecule(
+            self._gto, self._parsed_basis, distance, symmetry_adapted=symmetry_adapted
         )
 
     def solve(self, internuclear_distance, *, symmetry_adapted=False):
@@ -514,7 +533,8 @@ def _off_diagonal_maximum(tensor):
 def compute_h2plus_gto(
     *,
     basis,
-    radial_range,
+    radial_range=None,
+    radial_grid=None,
     frequencies=0.0,
     linear_dependence_threshold=1e-8,
     transition_strength_threshold=1e-12,
@@ -522,13 +542,23 @@ def compute_h2plus_gto(
     resonance_rtol=1e-6,
     progress=False,
     include_transitions=False,
+    include_orbitals=False,
 ):
     """Compute H2+ BO energies and undamped GTO polarizabilities.
 
     With ``include_transitions=True``, also retain phase-tracked ground-to-
     excited dipoles and gaps in the dipole-allowed cylindrical symmetry sectors.
+    ``include_orbitals=True`` also retains the corresponding AO coefficients
+    and enables transition data. Supply either ``radial_range`` or an explicit
+    increasing ``radial_grid`` of positive distances in bohr.
     """
-    radial_grid = radial_grid_from_range(radial_range)
+    if (radial_range is None) == (radial_grid is None):
+        raise ValueError("Supply exactly one of radial_range and radial_grid.")
+    radial_grid = (
+        radial_grid_from_range(radial_range)
+        if radial_grid is None
+        else _radial_grid(radial_grid)
+    )
     frequency_values = _frequency_array(frequencies)
     transition_strength_threshold = _nonnegative_real(
         transition_strength_threshold, "transition_strength_threshold"
@@ -543,13 +573,18 @@ def compute_h2plus_gto(
         raise TypeError("progress must be a boolean.")
     if not isinstance(include_transitions, (bool, np.bool_)):
         raise TypeError("include_transitions must be a boolean.")
+    if not isinstance(include_orbitals, (bool, np.bool_)):
+        raise TypeError("include_orbitals must be a boolean.")
+    include_transitions = include_transitions or include_orbitals
 
     backend = _H2PlusGTOBackend(
         basis,
         linear_dependence_threshold=linear_dependence_threshold,
     )
     tracker = (
-        _H2PlusTransitionTracker(backend._gto.intor_cross)
+        _H2PlusTransitionTracker(
+            backend._gto.intor_cross, include_orbitals=include_orbitals
+        )
         if include_transitions
         else None
     )
@@ -703,6 +738,7 @@ def compute_h2plus_gto(
         "response": "undamped sum over states",
     }
     transitions = None
+    orbitals = None
     if tracker is not None:
         transitions = tracker.transitions(radial_grid)
         diagnostics["minimum_transition_tracking_overlap"] = tracker.minimum_overlaps
@@ -710,6 +746,8 @@ def compute_h2plus_gto(
             "Real Dooh symmetry sectors matched by maximum adjacent AO overlap. "
             "Absent retained-space channels have zero transition dipole."
         )
+        if include_orbitals:
+            orbitals = tracker.orbitals(radial_grid, backend.basis_text)
     return DiatomicElectronicData(
         internuclear_distance=radial_grid,
         frequencies=frequency_values,
@@ -718,6 +756,7 @@ def compute_h2plus_gto(
         diagnostics=diagnostics,
         metadata=metadata,
         transitions=transitions,
+        orbitals=orbitals,
     )
 
 
