@@ -12,6 +12,7 @@ components shared by them:
 - [Rigid-rotor model](rigid_rotor.md)
 - [Vibrational-rotor model](vibrational_rotor.md)
 - [Two-channel Born–Huang model](born_huang.md)
+- [Fidelity with a two-radial NBO wavefunction](nbo_wavefunction_fidelity.md)
 - [Electric-field interaction](electric_fields.md)
 - [Crank–Nicolson time propagation](time_propagation.md)
 
