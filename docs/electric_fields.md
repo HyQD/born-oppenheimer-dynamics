@@ -85,7 +85,7 @@ amplitude $E_0$ is
 
 $$I=\frac{1}{2}c\epsilon_0E_0^2.$$
 
-The examples [`rigid_rotor_LiH_single_color.py`](../examples/rigid_rotor_LiH_single_color.py)
-and [`rigid_rotor_LiH_two_color.py`](../examples/rigid_rotor_LiH_two_color.py)
+The examples [`rigid_rotor_LiH_single_color.py`](../examples/rigid_rotor/rigid_rotor_LiH_single_color.py)
+and [`rigid_rotor_LiH_two_color.py`](../examples/rigid_rotor/rigid_rotor_LiH_two_color.py)
 show the conversions alongside the physical parameters.
 

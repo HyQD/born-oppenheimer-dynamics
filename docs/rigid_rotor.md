@@ -112,8 +112,8 @@ Sampling is controlled by `sample_interval`; the initial and final states are
 always sampled. Save the complete result to a compressed NumPy archive with
 `result.save("result.npz")`.
 
-See [`rigid_rotor_h2plus.py`](../examples/rigid_rotor_h2plus.py),
-[`rigid_rotor_LiH_single_color.py`](../examples/rigid_rotor_LiH_single_color.py),
-and [`rigid_rotor_LiH_two_color.py`](../examples/rigid_rotor_LiH_two_color.py)
+See [`rigid_rotor_h2plus.py`](../examples/rigid_rotor/rigid_rotor_h2plus.py),
+[`rigid_rotor_LiH_single_color.py`](../examples/rigid_rotor/rigid_rotor_LiH_single_color.py),
+and [`rigid_rotor_LiH_two_color.py`](../examples/rigid_rotor/rigid_rotor_LiH_two_color.py)
 for complete calculations.
 

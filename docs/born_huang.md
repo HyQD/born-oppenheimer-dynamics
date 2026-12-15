@@ -44,7 +44,7 @@ the repository root.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang_h2plus.py
+  python examples/born_huang/born_huang_h2plus.py
 ```
 
 The example saves its results under `workspace/h2plus_born_huang_full_sos/`
@@ -61,7 +61,7 @@ $J$. Use `result.j` and `result.electronic_channel` to identify the rows. The
 electronic channel index is `0` for $g$ and `1` for $u$.
 `snapshot.born_huang_channels(theta)` evaluates the physical amplitudes
 $\chi_n$ on the supplied angles, with shape `(2, n_R, n_theta)`. See the
-[runnable example](../examples/born_huang_h2plus.py) for the calculation setup.
+[runnable example](../examples/born_huang/born_huang_h2plus.py) for the calculation setup.
 
 ## Comparison with the effective vibrational rotor
 
@@ -173,7 +173,7 @@ This centrifugal term is present in every mode. The
 [kinetic options](#kinetic-options) add transverse electronic angular
 momentum and Coriolis terms.
 
-Run the [multichannel example](../examples/born_huang_h2plus_multi_channel.py)
+Run the [multichannel example](../examples/born_huang/born_huang_h2plus_multi_channel.py)
 to use the standard 800 nm alignment pulse and a 4-bohr aug-cc-pV5Z setup. The
 snapshot and propagation archives preserve the channel order in `state_labels`
 and `lambda_values`. Use `electronic_channel` and `j` to identify the electronic
@@ -181,7 +181,7 @@ and rotational label of each saved nuclear row.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang_h2plus_multi_channel.py \
+  python examples/born_huang/born_huang_h2plus_multi_channel.py \
   --n-sigma-g 2 --n-sigma-u 2 --n-pi-g 1 --n-pi-u 1
 ```
 
@@ -190,7 +190,7 @@ with the largest common counts across the electronic radial grid.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang_h2plus_multi_channel.py \
+  python examples/born_huang/born_huang_h2plus_multi_channel.py \
   --n-sigma-g all --n-sigma-u all --n-pi-g all --n-pi-u all \
   --n-delta-g all --n-delta-u all \
   --output-dir workspace/h2plus_born_huang_all_channels
@@ -293,7 +293,7 @@ initial-state preparation. New results and their archives record the
 `dboc` and `non_adiabatic` flags.
 
 Pass `--dboc`, `--non-adiabatic`, or both in the
-[multichannel example](../examples/born_huang_h2plus_multi_channel.py).
+[multichannel example](../examples/born_huang/born_huang_h2plus_multi_channel.py).
 The example retains the required electronic orbitals automatically.
 See the [Hamiltonian derivation](born_huang_hamiltonian.md) for the full
 operator.
@@ -387,7 +387,7 @@ radial-only comparisons also use different kinetic operators.
 
 ## Electron and proton density movie
 
-The [two-channel density example](../examples/born_huang_h2plus_density_movie.py)
+The [two-channel density example](../examples/born_huang/born_huang_h2plus_density_movie.py)
 uses the 800 nm alignment pulse with aug-cc-pV5Z, a 4-bohr radial box, and
 $J_\max=20$.
 It saves evenly spaced wavefunction snapshots through the pulse and the
@@ -398,7 +398,7 @@ orthogonal electronic states and counts both protons.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang_h2plus_density_movie.py
+  python examples/born_huang/born_huang_h2plus_density_movie.py
 ```
 
 The example saves `born_huang_snapshots.npz`, `density_frames.npz`, and a MOV
@@ -417,14 +417,14 @@ saved calculation.
 
 ## Atabek-code benchmark
 
-[`compare_born_huang_h2plus_atabek.py`](../examples/compare_born_huang_h2plus_atabek.py)
+[`compare_born_huang_h2plus_atabek.py`](../examples/born_huang/compare_born_huang_h2plus_atabek.py)
 compares `BornHuangDiatomic` with the saved output of the legacy
 `bo_model_atabek.py` calculation. Supply the aug-cc-pV5Z potential and dipole
 archive (`R`, `E_R`, `d_R`) and the matching legacy result archive.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/compare_born_huang_h2plus_atabek.py \
+  python examples/born_huang/compare_born_huang_h2plus_atabek.py \
   /path/to/legacy_surfaces.npz /path/to/legacy_atabek_results.npz \
   --output born_huang_atabek_control.npz
 ```
