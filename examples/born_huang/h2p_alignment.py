@@ -61,7 +61,22 @@ calculation = BornHuangDiatomic(
     final_time=4 * pulse.t_end,
     sample_interval=1,
 )
-result = calculation.run(progress=True)
+
+requested_snapshot_times = (
+    calculation.initial_time,
+    pulse.tc,
+    pulse.t_end,
+    calculation.final_time,
+)
+# Convert the requested times to the nearest steps on the propagation grid.
+snapshot_steps = tuple(
+    round((time - calculation.initial_time) / calculation.time_step)
+    for time in requested_snapshot_times
+)
+snapshot_times = tuple(
+    calculation.initial_time + step * calculation.time_step for step in snapshot_steps
+)
+result = calculation.run(snapshot_times=snapshot_times, progress=True)
 
 output_dir.mkdir(parents=True, exist_ok=True)
 result.save(output_dir / "trajectory.npz")
@@ -78,4 +93,8 @@ plt.close(fig)
 print(f"Initial alignment {result.expectation_cos_theta_squared[0]:.12f}")
 print(f"Peak alignment {result.expectation_cos_theta_squared.max():.12f}")
 print(f"Final norm {result.norms[-1]:.12f}")
+saved_times_fs = ", ".join(
+    f"{snapshot.time * au_to_fs:.3f}" for snapshot in result.snapshots
+)
+print(f"Wavefunction snapshot times (fs) {saved_times_fs}")
 print(f"Saved the alignment plot and trajectory to {output_dir}")

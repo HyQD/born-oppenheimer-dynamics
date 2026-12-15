@@ -81,7 +81,10 @@ PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 ```
 
 The example saves `alignment.png` and `trajectory.npz` under
-`workspace/h2p_alignment/`.
+`workspace/h2p_alignment/`. The trajectory includes wavefunction snapshots
+at the start, pulse center, pulse end, and final time. The example rounds
+each requested time to the nearest propagation step and prints the actual
+snapshot times in femtoseconds.
 
 ## Comparison with the effective vibrational rotor
 
