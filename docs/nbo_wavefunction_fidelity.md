@@ -273,7 +273,9 @@ $$B_{\ell,\ell,0,0}(r,R)=(-1)^\ell r\sum_n u_{n0}(R) f_{\ell,n}(r;R).$$
 
 The table uses the same aug-cc-pV5Z basis, 41-node nuclear grid, and
 nuclear mass as the benchmark above. The reference for each fidelity is
-the coupled NBO state at $\ell_{\max}=14$.
+the coupled NBO state at $\ell_{\max}=14$. These benchmark runs used the
+baseline rotational operator in every row. The current `dboc` option adds
+the diagonal angular contribution as well as the radial term.
 
 | Radial kinetic mode | Ground-state energy ($E_h$) | $\langle R\rangle$ (bohr) | Fidelity $F$ |
 | --- | ---: | ---: | ---: |

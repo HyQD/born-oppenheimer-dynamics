@@ -64,6 +64,7 @@ def test_field_free_ground_state_matches_undressed_rotor(channels, tmp_path):
         np.testing.assert_array_equal(stored["electronic_channel"], result.electronic_channel)
     restored = BornHuangResult.from_npz(archive)
     assert restored.electronic_orbitals is None
+    assert restored.dboc is False and restored.non_adiabatic is False
     assert [snapshot.time for snapshot in restored.snapshots] == pytest.approx([0.05, 0.2])
     np.testing.assert_array_equal(restored.snapshots[-1].nuclear_state, result.final_state)
 
@@ -72,7 +73,7 @@ def test_field_free_ground_state_matches_undressed_rotor(channels, tmp_path):
         legacy = {
             key: stored[key]
             for key in stored.files
-            if key not in {"state_labels", "lambda_values", "radial_kinetic", "rotational"}
+            if key not in {"state_labels", "lambda_values", "dboc", "non_adiabatic"}
         }
     np.savez(archive, **legacy)
     restored_legacy = BornHuangResult.from_npz(archive)
@@ -80,6 +81,7 @@ def test_field_free_ground_state_matches_undressed_rotor(channels, tmp_path):
     assert restored_legacy.snapshots[0].lambda_values == (0, 0)
     assert restored_legacy.radial_kinetic == "uncoupled"
     assert not restored_legacy.rotational
+    assert restored_legacy.dboc is False and restored_legacy.non_adiabatic is False
 
     with pytest.raises(ValueError, match="propagation time grid"):
         calculation.run(snapshot_times=(0.06,))
@@ -300,7 +302,7 @@ def test_delta_channels_propagate_and_reconstruct_populations(channels, tmp_path
     np.testing.assert_allclose(populations, result.electronic_populations[-1])
 
 
-def test_radial_modes_and_coupled_propagation(tmp_path):
+def test_kinetic_corrections_are_independent_and_match_dense_propagation(tmp_path):
     grid_options = dict(nodes=(0, 4), n_points=7)
     grid = BornHuangDiatomic.make_radial_grid(**grid_options)
     surfaces = compute_h2plus_gto_channels(
@@ -315,50 +317,56 @@ def test_radial_modes_and_coupled_propagation(tmp_path):
     )
     baseline = BornHuangDiatomic(surfaces, **options)
     diagonal = BornHuangDiatomic(surfaces, **options, dboc=True)
-    coupled = BornHuangDiatomic(surfaces, **options, full_radial=True)
-    both = BornHuangDiatomic(surfaces, **options, dboc=True, full_radial=True)
-    assert baseline.radial_kinetic == "uncoupled"
-    assert diagonal.radial_kinetic == "dboc"
-    assert both.radial_kinetic == coupled.radial_kinetic == "coupled"
-    assert baseline.initial_energy < coupled.initial_energy < diagonal.initial_energy
+    off_diagonal = BornHuangDiatomic(surfaces, **options, non_adiabatic=True)
+    both = BornHuangDiatomic(surfaces, **options, dboc=True, non_adiabatic=True)
+    assert off_diagonal.initial_energy < baseline.initial_energy < diagonal.initial_energy
+    assert both.initial_energy < diagonal.initial_energy
 
-    h0 = coupled.field_free_matrix.toarray()
-    np.testing.assert_array_equal(h0, both.field_free_matrix.toarray())
-    rows = np.repeat(coupled.j, len(coupled.r))
-    np.testing.assert_array_equal(h0[rows[:, None] != rows], 0)
+    bare = block_diag(*baseline.field_free_blocks)
+    dboc = block_diag(*diagonal.field_free_blocks) - bare
+    non_adiabatic = off_diagonal.field_free_matrix.toarray() - bare
+    h0 = both.field_free_matrix.toarray()
+    np.testing.assert_allclose(h0, bare + dboc + non_adiabatic, atol=2e-14, rtol=0)
+    n_r = len(both.r)
+    rows = np.repeat(np.arange(len(both.j)), n_r)
+    same_row = np.equal.outer(rows, rows)
+    np.testing.assert_array_equal(dboc[~same_row], 0)
+    np.testing.assert_array_equal(non_adiabatic[same_row], 0)
+    assert np.max(np.diag(dboc)) > 1e-6
+    assert np.max(np.abs(dboc - np.diag(np.diag(dboc)))) > 1e-6
+    j = np.repeat(both.j, n_r)
+    np.testing.assert_array_equal(h0[~np.equal.outer(j, j)], 0)
     np.testing.assert_array_equal(h0, h0.T)
-    assert np.linalg.norm(coupled.initial_state[1]) > 1e-6
-    np.testing.assert_array_equal(coupled.initial_state[coupled.j > 0], 0)
+    assert np.linalg.norm(both.initial_state[1]) > 1e-6
+    np.testing.assert_array_equal(both.initial_state[both.j > 0], 0)
 
-    n_r = len(coupled.r)
-    for row, block in enumerate(diagonal.field_free_blocks):
-        start = row * n_r
-        np.testing.assert_allclose(block, h0[start:start + n_r, start:start + n_r])
-    h = h0 + np.diag(np.tile(coupled.cap_potential, len(coupled.j)))
-    h -= field * coupled._dipole_operator.toarray()
+    h = h0 + np.diag(np.tile(both.cap_potential, len(both.j)))
+    h -= field * both._dipole_operator.toarray()
     identity = np.eye(len(h))
-    scaled = 0.5j * coupled.time_step * h
+    scaled = 0.5j * both.time_step * h
     cayley = np.linalg.solve(identity + scaled, identity - scaled)
-    expected = np.linalg.matrix_power(cayley, coupled.n_steps) @ coupled.initial_state.ravel()
+    expected = np.linalg.matrix_power(cayley, both.n_steps) @ both.initial_state.ravel()
 
-    result = coupled.run()
+    result = both.run()
     final = (result.final_state * np.sqrt(result.radial_weights)).ravel()
     np.testing.assert_allclose(final, expected, atol=1e-12, rtol=0)
     assert result.norms[-1] < 1
-    archive = tmp_path / "radial_couplings.npz"
+    archive = tmp_path / "kinetic_couplings.npz"
     result.save(archive)
-    assert BornHuangResult.from_npz(archive).radial_kinetic == "coupled"
+    restored = BornHuangResult.from_npz(archive)
+    assert restored.dboc is True and restored.non_adiabatic is True
 
 
-def test_radial_projection_requires_stored_orbitals(channels):
+@pytest.mark.parametrize("option", ("dboc", "non_adiabatic"))
+def test_kinetic_corrections_require_stored_orbitals(channels, option):
     with pytest.raises(ValueError, match="include_orbitals=True"):
         BornHuangDiatomic(
             channels, n_elements=1, n_points=5, final_time=0.1, time_step=0.1,
-            dboc=True,
+            **{option: True},
         )
 
 
-def test_rotational_option_adds_field_free_couplings_at_fixed_j_and_radius(tmp_path):
+def test_non_adiabatic_includes_radial_and_rotational_couplings(tmp_path):
     grid_options = dict(nodes=(0, 4), n_points=7)
     grid = BornHuangDiatomic.make_radial_grid(**grid_options)
     surfaces = compute_h2plus_gto_channels(
@@ -367,35 +375,49 @@ def test_rotational_option_adds_field_free_couplings_at_fixed_j_and_radius(tmp_p
     )
     options = dict(**grid_options, j_max=2, final_time=0.4, time_step=0.1)
     baseline = BornHuangDiatomic(surfaces, **options)
-    rotational = BornHuangDiatomic(surfaces, **options, rotational=True)
-    full_radial = BornHuangDiatomic(surfaces, **options, full_radial=True)
-    combined = BornHuangDiatomic(
-        surfaces, **options, rotational=True, full_radial=True,
-    )
-    correction = rotational.field_free_matrix.toarray() - block_diag(
+    coupled = BornHuangDiatomic(surfaces, **options, non_adiabatic=True)
+    correction = coupled.field_free_matrix.toarray() - block_diag(
         *baseline.field_free_blocks
     )
-    np.testing.assert_allclose(
-        combined.field_free_matrix.toarray() - full_radial.field_free_matrix.toarray(),
-        correction, atol=2e-14, rtol=0,
-    )
-    n_r = len(rotational.r)
-    rows = np.repeat(rotational.j, n_r)
-    radii = np.tile(np.arange(n_r), len(rotational.j))
-    np.testing.assert_array_equal(
-        correction[(rows[:, None] != rows) | (radii[:, None] != radii)], 0,
-    )
-    row_projections = np.asarray(rotational.lambda_values)[rotational.electronic_channel]
+    n_r = len(coupled.r)
+    j = np.repeat(coupled.j, n_r)
+    radii = np.tile(np.arange(n_r), len(coupled.j))
+    row_projections = np.asarray(coupled.lambda_values)[coupled.electronic_channel]
     projections = np.repeat(row_projections, n_r)
-    sigma_pi = (
-        (rows[:, None] == 2) & (rows == 2) & (projections[:, None] == 0) & (projections == 1)
-    )
-    assert np.max(np.abs(correction[sigma_pi])) > 1e-6
-    assert rotational.initial_energy > baseline.initial_energy
+    same_radius = np.equal.outer(radii, radii)
+    same_projection = np.equal.outer(projections, projections)
+    np.testing.assert_array_equal(correction[~np.equal.outer(j, j)], 0)
+    np.testing.assert_array_equal(correction[~same_radius & ~same_projection], 0)
+    assert np.max(np.abs(correction[~same_radius])) > 1e-6  # radial
+    assert np.max(np.abs(correction[same_radius & same_projection])) > 1e-6  # transverse
+    assert np.max(np.abs(correction[same_radius & ~same_projection])) > 1e-6  # Coriolis
 
-    result = rotational.run()
+    result = coupled.run()
     np.testing.assert_allclose(result.norms, 1, atol=1e-12, rtol=0)
-    assert result.rotational and result.radial_kinetic == "uncoupled"
-    archive = tmp_path / "rotational.npz"
+    archive = tmp_path / "non_adiabatic.npz"
     result.save(archive)
-    assert BornHuangResult.from_npz(archive).rotational
+    restored = BornHuangResult.from_npz(archive)
+    assert restored.dboc is False and restored.non_adiabatic is True
+
+
+def test_legacy_radial_dboc_archive_preserves_partial_correction(channels, tmp_path):
+    result = BornHuangDiatomic(
+        channels, n_elements=1, n_points=5, final_time=0.1, time_step=0.1,
+    ).run()
+    path = tmp_path / "legacy_radial_dboc.npz"
+    result.save(path)
+    with np.load(path, allow_pickle=False) as archive:
+        legacy = {
+            field: archive[field]
+            for field in archive.files
+            if field not in {"dboc", "non_adiabatic"}
+        }
+    np.savez(path, **legacy, radial_kinetic="dboc", rotational=False)
+
+    restored = BornHuangResult.from_npz(path)
+    assert restored.radial_kinetic == "dboc" and restored.rotational is False
+    assert restored.dboc is None and restored.non_adiabatic is False
+    restored.save(path)
+    with np.load(path, allow_pickle=False) as archive:
+        assert archive["radial_kinetic"].item() == "dboc"
+        assert "dboc" not in archive.files

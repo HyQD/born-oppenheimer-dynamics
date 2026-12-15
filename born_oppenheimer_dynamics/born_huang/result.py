@@ -11,6 +11,17 @@ from ..electronic_structure.sigma_channels import H2PlusSigmaChannels
 from .angular import angular_values
 
 
+_KINETIC_OPTIONS = {"dboc", "non_adiabatic"}
+_LEGACY_KINETIC_OPTIONS = {"radial_kinetic", "rotational"}
+
+
+def _archive_boolean(archive, key):
+    value = archive[key]
+    if value.shape != () or value.dtype.kind != "b":
+        raise ValueError(f"Born–Huang archive has an invalid {key} option.")
+    return value.item()
+
+
 @dataclass(frozen=True)
 class BornHuangSnapshot:
     """Unweighted reduced amplitudes at a propagation step.
@@ -54,7 +65,11 @@ class BornHuangResult:
     reduced amplitudes without the DVR square-root quadrature weights.
     Optional ``electronic_orbitals`` holds the phase-matched GTO coefficients
     once for the entire trajectory, on the interior radial nodes.
-    ``radial_kinetic`` and ``rotational`` record the nuclear kinetic options.
+    ``dboc`` records the diagonal electronic kinetic correction and
+    ``non_adiabatic`` records the off-diagonal couplings. Both options apply
+    to the radial and rotational operators. Older archives retain their
+    original ``radial_kinetic`` and ``rotational`` settings. A correction
+    present in only one operator in an older archive has an option of ``None``.
     """
 
     times: np.ndarray
@@ -79,16 +94,36 @@ class BornHuangResult:
     electronic_orbitals: ElectronicOrbitals | None = None
     state_labels: tuple[str, ...] = H2PlusSigmaChannels.state_labels
     lambda_values: tuple[int, ...] = (0, 0)
-    radial_kinetic: str = "uncoupled"
-    rotational: bool = False
+    radial_kinetic: str | None = None
+    rotational: bool | None = None
+    dboc: bool | None = False
+    non_adiabatic: bool | None = False
 
     def save(self, path):
         """Save observables, snapshots, and optional orbitals without pickle."""
         payload = {
             field.name: getattr(self, field.name)
             for field in fields(self)
-            if field.name not in {"snapshots", "electronic_orbitals"}
+            if field.name not in (
+                {"snapshots", "electronic_orbitals"}
+                | _KINETIC_OPTIONS
+                | _LEGACY_KINETIC_OPTIONS
+            )
         }
+        if self.radial_kinetic is not None or self.rotational is not None:
+            payload.update(
+                radial_kinetic=(
+                    "uncoupled" if self.radial_kinetic is None else self.radial_kinetic
+                ),
+                rotational=False if self.rotational is None else self.rotational,
+            )
+        else:
+            if not all(
+                isinstance(option, (bool, np.bool_))
+                for option in (self.dboc, self.non_adiabatic)
+            ):
+                raise ValueError("dboc and non_adiabatic must be booleans.")
+            payload.update(dboc=self.dboc, non_adiabatic=self.non_adiabatic)
         if self.snapshots:
             payload["snapshot_times"] = np.asarray([s.time for s in self.snapshots])
             payload["snapshot_nuclear_states"] = np.stack(
@@ -109,12 +144,14 @@ class BornHuangResult:
         """Load a saved trajectory, including snapshots and orbitals when present."""
         with np.load(path, allow_pickle=False) as archive:
             channel_keys = {"state_labels", "lambda_values"}
+            optional_fields = (
+                {"snapshots", "electronic_orbitals"}
+                | _KINETIC_OPTIONS
+                | _LEGACY_KINETIC_OPTIONS
+                | channel_keys
+            )
             required = {
-                field.name
-                for field in fields(cls)
-                if field.name not in {
-                    "snapshots", "electronic_orbitals", "radial_kinetic", "rotational",
-                } | channel_keys
+                field.name for field in fields(cls) if field.name not in optional_fields
             }
             snapshot_keys = {"snapshot_times", "snapshot_nuclear_states"}
             orbital_keys = {
@@ -136,16 +173,34 @@ class BornHuangResult:
             payload = {key: archive[key] for key in required}
             payload["time_step"] = float(payload["time_step"].item())
             payload["n_steps"] = int(payload["n_steps"].item())
-            if "radial_kinetic" in present:
-                mode = archive["radial_kinetic"]
-                if mode.shape != () or mode.item() not in ("uncoupled", "dboc", "coupled"):
-                    raise ValueError("Born–Huang archive has an invalid radial kinetic mode.")
-                payload["radial_kinetic"] = mode.item()
-            if "rotational" in present:
-                rotational = archive["rotational"]
-                if rotational.shape != () or rotational.dtype.kind != "b":
-                    raise ValueError("Born–Huang archive has an invalid rotational option.")
-                payload["rotational"] = rotational.item()
+            if _KINETIC_OPTIONS & present:
+                if _LEGACY_KINETIC_OPTIONS & present or not _KINETIC_OPTIONS <= present:
+                    raise ValueError("Born–Huang archive has inconsistent kinetic options.")
+                payload.update(
+                    {key: _archive_boolean(archive, key) for key in _KINETIC_OPTIONS}
+                )
+            else:
+                radial_mode = "uncoupled"
+                if "radial_kinetic" in present:
+                    mode = archive["radial_kinetic"]
+                    if mode.shape != () or mode.item() not in (
+                        "uncoupled", "dboc", "coupled"
+                    ):
+                        raise ValueError(
+                            "Born–Huang archive has an invalid radial kinetic mode."
+                        )
+                    radial_mode = mode.item()
+                rotational = False
+                if "rotational" in present:
+                    rotational = _archive_boolean(archive, "rotational")
+                radial_dboc = radial_mode in ("dboc", "coupled")
+                radial_coupling = radial_mode == "coupled"
+                payload.update(
+                    radial_kinetic=radial_mode,
+                    rotational=rotational,
+                    dboc=radial_dboc if radial_dboc == rotational else None,
+                    non_adiabatic=radial_coupling if radial_coupling == rotational else None,
+                )
             channel_metadata = {}
             if channel_keys <= present:
                 labels = payload["state_labels"]

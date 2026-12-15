@@ -109,11 +109,10 @@ $P^\dagger=-P$. If the orbitals are smooth and real, $P_{aa}=0$. Its derivative
 satisfies $0=P_{aa}'=\langle\phi_a'|\phi_a'\rangle_e+Q_{aa}$, so the diagonal
 radial block contains the positive potential
 
-$$V_a^{\mathrm{DBOC}}(R)=-\frac{Q_{aa}(R)}{2\mu}=\frac{\langle\phi_a'|\phi_a'\rangle_e}{2\mu}.$$
+$$V_a^{\mathrm{DBOC,rad}}(R)=-\frac{Q_{aa}(R)}{2\mu}=\frac{\langle\phi_a'|\phi_a'\rangle_e}{2\mu}.$$
 
-This is the **radial** diagonal Born–Oppenheimer correction in the package's
-terminology. Keeping the full radial operator also retains $2P_{ab}\partial_R$
-and $Q_{ab}$ for $a\ne b$.
+This is the radial contribution to the DBOC. Keeping the full radial
+operator also retains $2P_{ab}\partial_R$ and $Q_{ab}$ for $a\ne b$.
 
 ### Finite electronic space and Hermiticity
 
@@ -241,7 +240,7 @@ propagation with these explicit electronic couplings.
 
 ## 6. The working Hamiltonian
 
-The reduced amplitudes obey
+With both kinetic options enabled, the reduced amplitudes obey
 $i\partial_t u_{aJ}=\sum_{b,J'}H_{aJ,bJ'}(t)u_{bJ'}$, with
 
 $$\boxed{\begin{aligned} H_{aJ,bJ'}(t)={}&\delta_{JJ'}\left[-\frac{\delta_{ab}\partial_R^2+2P_{ab}\partial_R+Q_{ab}}{2\mu}+\delta_{ab}(U_a+W_{\mathrm{CAP}})\right]\\ &+\delta_{JJ'}\frac{\delta_{ab}[J(J+1)-\Lambda_a^2]+A_{ab}+C^J_{ab}}{2\mu R^2}-E(t)D_{aJ,bJ'}. \end{aligned}}$$
@@ -262,7 +261,7 @@ $$H^{(0)}_{aJ,bJ'}(t)=\delta_{JJ'}\delta_{ab}\left[-\frac{\partial_R^2}{2\mu}+\f
 
 **Radial DBOC in the real orbital convention**
 
-$$\bigl(\Delta H_{\mathrm{DBOC}}\bigr)_{aJ,bJ'}=-\frac{\delta_{JJ'}\delta_{ab}}{2\mu}Q_{aa}(R)=\frac{\delta_{JJ'}\delta_{ab}}{2\mu}\langle\partial_R\phi_a|\partial_R\phi_a\rangle_e.$$
+$$\bigl(\Delta H_{\mathrm{rad,diag}}\bigr)_{aJ,bJ'}=-\frac{\delta_{JJ'}\delta_{ab}}{2\mu}Q_{aa}(R)=\frac{\delta_{JJ'}\delta_{ab}}{2\mu}\langle\partial_R\phi_a|\partial_R\phi_a\rangle_e.$$
 
 **Rotational correction**
 
@@ -270,16 +269,30 @@ $$\begin{aligned}\bigl(\Delta H_{\mathrm{rot}}\bigr)_{aJ,bJ'}={}&\frac{\delta_{J
 
 **Full radial correction**
 
-$$\begin{aligned}\bigl(\Delta H_{\mathrm{rad,off}}\bigr)_{aJ,bJ'}&=-\frac{\delta_{JJ'}(1-\delta_{ab})}{2\mu}\left[2\langle\phi_a|\partial_R\phi_b\rangle_e\,\partial_R+\langle\phi_a|\partial_R^2\phi_b\rangle_e\right],\\ \bigl(\Delta H_{\mathrm{full\,radial}}\bigr)_{aJ,bJ'}&=\bigl(\Delta H_{\mathrm{DBOC}}+\Delta H_{\mathrm{rad,off}}\bigr)_{aJ,bJ'}=-\frac{\delta_{JJ'}}{2\mu}\left(2P_{ab}\partial_R+Q_{ab}\right).\end{aligned}$$
+$$\begin{aligned}\bigl(\Delta H_{\mathrm{rad,off}}\bigr)_{aJ,bJ'}&=-\frac{\delta_{JJ'}(1-\delta_{ab})}{2\mu}\left[2\langle\phi_a|\partial_R\phi_b\rangle_e\,\partial_R+\langle\phi_a|\partial_R^2\phi_b\rangle_e\right],\\ \bigl(\Delta H_{\mathrm{full\,radial}}\bigr)_{aJ,bJ'}&=\bigl(\Delta H_{\mathrm{rad,diag}}+\Delta H_{\mathrm{rad,off}}\bigr)_{aJ,bJ'}=-\frac{\delta_{JJ'}}{2\mu}\left(2P_{ab}\partial_R+Q_{ab}\right).\end{aligned}$$
 
-**Hamiltonian variants**
+**Independent kinetic switches**
 
-$$\begin{aligned}H^{\text{DBOC only}}&=H^{(0)}+\Delta H_{\mathrm{DBOC}},\\ H^{\text{rotational only}}&=H^{(0)}+\Delta H_{\mathrm{rot}},\\ H^{\text{full radial only}}&=H^{(0)}+\Delta H_{\mathrm{full\,radial}},\\ H^{\text{DBOC + rotational}}&=H^{(0)}+\Delta H_{\mathrm{DBOC}}+\Delta H_{\mathrm{rot}},\\ H^{\text{full radial + rotational}}&=H^{(0)}+\Delta H_{\mathrm{full\,radial}}+\Delta H_{\mathrm{rot}}.\end{aligned}$$
+The flag `dboc=True` adds the electronic-channel-diagonal parts of
+the radial and rotational corrections. The flag `non_adiabatic=True`
+adds the off-diagonal parts, including Coriolis.
 
-In the high-level interface,
-`dboc=True` selects the diagonal radial blocks, `full_radial=True` selects the
-full projection including those blocks, and `rotational=True` selects both
-additional rotational terms.
+$$\begin{aligned}\bigl(\Delta H_{\mathrm{DBOC}}\bigr)_{aJ,bJ'}&=\bigl(\Delta H_{\mathrm{rad,diag}}\bigr)_{aJ,bJ'}+\frac{\delta_{JJ'}\delta_{ab}}{2\mu R^2}A_{aa},\\ \bigl(\Delta H_{\mathrm{non\,adiabatic}}\bigr)_{aJ,bJ'}&=\bigl(\Delta H_{\mathrm{rad,off}}\bigr)_{aJ,bJ'}+\frac{\delta_{JJ'}}{2\mu R^2}\left[(1-\delta_{ab})A_{ab}+C^J_{ab}\right].\end{aligned}$$
+
+With $s_{\rm d}$ and $s_{\rm na}$ equal to one when their corresponding
+flags are enabled and zero otherwise, the selected Hamiltonian is
+
+$$H=H^{(0)}+s_{\rm d}\,\Delta H_{\mathrm{DBOC}}+s_{\rm na}\,\Delta H_{\mathrm{non\,adiabatic}}.$$
+
+The diagonal and off-diagonal terms together recover the full radial
+and rotational corrections. [Kinetic options](born_huang.md#kinetic-options)
+
+**Historical benchmark variants**
+
+The saved benchmarks also used the following individual operators. In
+these historical labels, DBOC refers to the radial contribution.
+
+$$\begin{aligned}H^{\text{DBOC only}}&=H^{(0)}+\Delta H_{\mathrm{rad,diag}},\\ H^{\text{rotational only}}&=H^{(0)}+\Delta H_{\mathrm{rot}},\\ H^{\text{full radial only}}&=H^{(0)}+\Delta H_{\mathrm{full\,radial}},\\ H^{\text{DBOC + rotational}}&=H^{(0)}+\Delta H_{\mathrm{rad,diag}}+\Delta H_{\mathrm{rot}},\\ H^{\text{full radial + rotational}}&=H^{(0)}+\Delta H_{\mathrm{full\,radial}}+\Delta H_{\mathrm{rot}}.\end{aligned}$$
 
 ## 7. FEM-DVR representation of the radial operator
 
@@ -301,7 +314,7 @@ the orbital coefficients.
 
 The additions to the scalar DVR kinetic matrix are
 
-$$\begin{aligned}[\Delta T_{\mathrm{DBOC}}^{\mathrm{DVR}}]_{ai,bj}&=\delta_{ab}\,T^{\mathrm{DVR}}_{ij}\left[\langle\phi_a(R_i)|\phi_a(R_j)\rangle_e-1\right],\\ [\Delta T_{\mathrm{rad,off}}^{\mathrm{DVR}}]_{ai,bj}&=(1-\delta_{ab})\,T^{\mathrm{DVR}}_{ij}\langle\phi_a(R_i)|\phi_b(R_j)\rangle_e.\end{aligned}$$
+$$\begin{aligned}[\Delta T_{\mathrm{rad,diag}}^{\mathrm{DVR}}]_{ai,bj}&=\delta_{ab}\,T^{\mathrm{DVR}}_{ij}\left[\langle\phi_a(R_i)|\phi_a(R_j)\rangle_e-1\right],\\ [\Delta T_{\mathrm{rad,off}}^{\mathrm{DVR}}]_{ai,bj}&=(1-\delta_{ab})\,T^{\mathrm{DVR}}_{ij}\langle\phi_a(R_i)|\phi_b(R_j)\rangle_e.\end{aligned}$$
 
 To connect this formula to the continuum operator, Taylor expand the overlap
 near $R_j=R_i+\delta$,
@@ -311,7 +324,7 @@ $$\langle\phi_a(R_i)|\phi_b(R_i+\delta)\rangle_e=\delta_{ab}+\delta P_{ab}(R_i)+
 Acting with the radial second derivative on this overlap times
 $u_b(R_i+\delta)$ recovers the three terms in the radial product rule. In the
 real gauge, the same-channel overlap begins at second order in $\delta$ beyond
-its unit value. The finite-grid DBOC mode keeps those same-channel overlaps
+its unit value. The finite-grid radial DBOC keeps those same-channel overlaps
 for all connected radial node pairs. Its continuum limit yields the scalar
 radial DBOC potential derived above.
 [FEM-DVR radial projection](../born_oppenheimer_dynamics/born_huang/radial.py)

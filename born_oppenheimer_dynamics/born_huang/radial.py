@@ -5,7 +5,7 @@ from scipy.sparse import csr_matrix
 
 
 def project_radial_kinetic(
-    radial_kinetic, orbitals, lambda_values, inversion_parity, *, full_radial
+    radial_kinetic, orbitals, lambda_values, inversion_parity, *, dboc, non_adiabatic
 ):
     r"""Evaluate ``T[i,j] <phi_m(R_i)|phi_n(R_j)>`` in the weighted DVR.
 
@@ -14,28 +14,45 @@ def project_radial_kinetic(
     overlaps use cross-geometry AO integrals. Bond-length derivatives preserve
     the electronic projection and inversion parity of the axial model.
 
-    The diagonal-channel approximation returns dense blocks with axes
-    ``(channel, radial_node, radial_node)``. The full projection returns a
-    CSR matrix with each index flattened in channel-then-radial order.
+    ``dboc`` selects the projected overlaps on the electronic-channel
+    diagonal. Without it, each diagonal channel has the scalar kinetic
+    matrix. ``non_adiabatic`` selects the projected off-diagonal electronic
+    blocks. Enabling both gives the full projected radial kinetic operator.
+
+    Without ``non_adiabatic``, return dense blocks with axes
+    ``(channel, radial_node, radial_node)``. Otherwise return a CSR matrix
+    with each index flattened in channel-then-radial order. No orbitals are
+    needed if both corrections are disabled.
     """
-    coefficients = orbitals.coefficients
-    radii = orbitals.internuclear_distance
-    n_r, _, n_channels = coefficients.shape
     kinetic = np.asarray(radial_kinetic)
     if (
-        kinetic.shape != (n_r, n_r)
+        kinetic.ndim != 2
+        or kinetic.shape[0] != kinetic.shape[1]
+        or not kinetic.shape[0]
         or kinetic.dtype.kind not in "iufc"
         or not np.all(np.isfinite(kinetic))
     ):
-        raise ValueError("radial_kinetic must be a finite matrix on the orbital grid.")
+        raise ValueError("radial_kinetic must be a nonempty finite square matrix.")
     if not np.allclose(kinetic, kinetic.T.conj(), atol=1e-12, rtol=0):
         raise ValueError("radial_kinetic must be Hermitian.")
     kinetic = 0.5 * kinetic + 0.5 * kinetic.T.conj()
 
     lambdas = np.asarray(lambda_values)
     parities = np.asarray(inversion_parity)
-    if lambdas.shape != (n_channels,) or parities.shape != (n_channels,):
+    if lambdas.ndim != 1 or not lambdas.size or parities.shape != lambdas.shape:
         raise ValueError("Supply one electronic projection and parity per orbital.")
+    n_r = kinetic.shape[0]
+    n_channels = lambdas.size
+    if not (dboc or non_adiabatic):
+        return np.broadcast_to(kinetic, (n_channels, n_r, n_r)).copy()
+    if orbitals is None:
+        raise ValueError("Electronic orbitals are required for the radial projection.")
+    coefficients = orbitals.coefficients
+    radii = orbitals.internuclear_distance
+    if coefficients.shape[0] != n_r or coefficients.shape[2] != n_channels:
+        raise ValueError(
+            "The electronic orbitals must match the radial grid and channels."
+        )
 
     molecules = [orbitals.molecule_at_radius(radius) for radius in radii]
     from pyscf import gto
@@ -55,7 +72,7 @@ def project_radial_kinetic(
     left_nodes, right_nodes = np.nonzero(np.triu(kinetic, k=1))
     dtype = np.result_type(kinetic, coefficients)
     diagonal = np.diag(kinetic)
-    if not full_radial:
+    if not non_adiabatic:
         blocks = np.zeros((n_channels, n_r, n_r), dtype=dtype)
         nodes = np.arange(n_r)
         blocks[:, nodes, nodes] = diagonal
@@ -69,11 +86,17 @@ def project_radial_kinetic(
 
     allowed = np.equal.outer(lambdas, lambdas) & np.equal.outer(parities, parities)
     left_channels, right_channels = np.nonzero(allowed)
-    cross_values = np.empty((len(left_nodes), len(left_channels)), dtype=dtype)
-    for index, (i, j) in enumerate(zip(left_nodes, right_nodes)):
-        overlap = gto.intor_cross("int1e_ovlp", molecules[i], molecules[j])
-        metric = bra[i] @ overlap @ coefficients[j]
-        cross_values[index] = kinetic[i, j] * metric[left_channels, right_channels]
+    cross_values = np.broadcast_to(
+        kinetic[left_nodes, right_nodes, None], (len(left_nodes), len(left_channels))
+    ).astype(dtype, copy=True)
+    projected = dboc | (left_channels != right_channels)
+    if np.any(projected):
+        projected_left = left_channels[projected]
+        projected_right = right_channels[projected]
+        for index, (i, j) in enumerate(zip(left_nodes, right_nodes)):
+            overlap = gto.intor_cross("int1e_ovlp", molecules[i], molecules[j])
+            metric = bra[i] @ overlap @ coefficients[j]
+            cross_values[index, projected] *= metric[projected_left, projected_right]
 
     size = n_channels * n_r
     diagonal_indices = np.arange(size)

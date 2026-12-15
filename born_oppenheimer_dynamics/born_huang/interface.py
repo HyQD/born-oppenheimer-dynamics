@@ -55,14 +55,12 @@ class BornHuangDiatomic:
     exchange-even and reflection-even sector. The quadrature-weighted reduced
     radial amplitudes evolve with the full retained electronic dipole matrix.
     The centrifugal term uses J(J+1) minus the squared electronic projection.
-    With ``dboc=True`` the radial operator uses its channel-diagonal projection
-    to include the radial diagonal Born–Oppenheimer correction (DBOC).
-    ``full_radial=True`` uses the full radial projection, including the DBOC
-    and couplings within each electronic symmetry at fixed J. Both modes
-    use stored electronic orbitals at the active radial nodes. The default
-    radial operator is channel independent. Independently, ``rotational=True``
-    uses the same orbitals to add the transverse electronic angular momentum
-    and Coriolis terms of the spin-free rotational kinetic energy.
+    ``dboc=True`` includes all electronic-channel-diagonal kinetic corrections:
+    the same-channel radial overlap projection and the diagonal transverse
+    electronic angular momentum. Independently, ``non_adiabatic=True`` adds
+    off-diagonal radial and rotational couplings, including the Coriolis
+    terms. Either option requires stored electronic orbitals at the active
+    radial nodes.
 
     The reduced mass defaults to the isotope-derived H-1 nuclear value.
     An explicit ``reduced_mass_override`` in electron masses can reproduce
@@ -84,8 +82,7 @@ class BornHuangDiatomic:
         fields=None,
         cap=None,
         dboc=False,
-        full_radial=False,
-        rotational=False,
+        non_adiabatic=False,
         reduced_mass_override=None,
         initial_time=0.0,
         final_time=None,
@@ -106,19 +103,12 @@ class BornHuangDiatomic:
         self.state_labels = channels.state_labels
         self.lambda_values = tuple(channels.lambda_values.tolist())
         for name, value in (
-            ("dboc", dboc), ("full_radial", full_radial), ("rotational", rotational),
+            ("dboc", dboc), ("non_adiabatic", non_adiabatic),
         ):
             if not isinstance(value, (bool, np.bool_)):
                 raise TypeError(f"{name} must be a boolean.")
         self.dboc = bool(dboc)
-        self.full_radial = bool(full_radial)
-        self.rotational = bool(rotational)
-        self._coupled_field_free = self.full_radial or self.rotational
-        self.radial_kinetic = "uncoupled"
-        if self.full_radial:
-            self.radial_kinetic = "coupled"
-        elif self.dboc:
-            self.radial_kinetic = "dboc"
+        self.non_adiabatic = bool(non_adiabatic)
         self.fields = _length_gauge_fields(fields)
         self.initial_time = _finite_real(initial_time, "initial_time")
         if final_time is None:
@@ -158,9 +148,9 @@ class BornHuangDiatomic:
         if isinstance(surfaces, H2PlusSigmaChannels):
             self.transition_dipole = self.dipole_matrix[:, 0, 1, 2]
         orbitals = channels.electronic_orbitals
-        if (self.radial_kinetic != "uncoupled" or self.rotational) and orbitals is None:
+        if (self.dboc or self.non_adiabatic) and orbitals is None:
             raise ValueError(
-                "dboc, full_radial, and rotational require electronic orbitals "
+                "dboc and non_adiabatic require electronic orbitals "
                 "at the active radial nodes. "
                 "Compute the channels with include_orbitals=True."
             )
@@ -186,7 +176,7 @@ class BornHuangDiatomic:
         field_free = self._prepare_field_free(angular, channels.inversion_parity)
         self.propagator = SplitCrankNicolson(
             field_free,
-            state_shape=self.initial_state.shape if self._coupled_field_free else None,
+            state_shape=self.initial_state.shape if self.non_adiabatic else None,
             time_step=self.time_step,
             field=self.electric_field,
             interaction=self._interaction,
@@ -199,42 +189,41 @@ class BornHuangDiatomic:
         n_r = len(self.r)
         diagonal = np.arange(n_r)
         radial = radial_kinetic_matrix(self.grid, self.reduced_mass)
-        if self.radial_kinetic != "uncoupled":
+        angular_kinetic = self.j * (self.j + 1) - angular.lambda_values**2
+        centrifugal_denominator = 2 * self.reduced_mass * self.r**2
+        potential = (
+            self.electronic_energy[:, self.electronic_channel].T
+            + angular_kinetic[:, None] / centrifugal_denominator
+        )
+        if self.dboc or self.non_adiabatic:
             radial = project_radial_kinetic(
                 radial, self.electronic_orbitals, self.lambda_values, inversion_parity,
-                full_radial=self.full_radial,
+                dboc=self.dboc, non_adiabatic=self.non_adiabatic,
             )
+            l_perp_squared, k_y = project_rotational_electronic(
+                self.electronic_orbitals, self.lambda_values, inversion_parity
+            )
+            radial_scale = 1 / centrifugal_denominator
+            if self.dboc:
+                channels = self.electronic_channel
+                potential += l_perp_squared[:, channels, channels].T * radial_scale
 
-        angular_kinetic = self.j * (self.j + 1) - angular.lambda_values**2
-        centrifugal = angular_kinetic[:, None] / (2 * self.reduced_mass * self.r**2)
-        potential = self.electronic_energy[:, self.electronic_channel].T + centrifugal
         n_j0 = np.count_nonzero(self.j == 0)
         self.initial_state = np.zeros((len(self.j), n_r), dtype=complex)
 
-        if self._coupled_field_free:
-            if self.full_radial:
-                # Each J selects a subset of the electronic channels in row order.
-                blocks = []
-                for j in np.unique(self.j):
-                    channels = self.electronic_channel[self.j == j]
-                    indices = (n_r * channels[:, None] + diagonal).ravel()
-                    blocks.append(radial[indices, :][:, indices])
-            elif self.dboc:
-                by_channel = [csr_matrix(block) for block in radial]
-                blocks = [by_channel[channel] for channel in self.electronic_channel]
-            else:
-                blocks = [csr_matrix(radial)] * len(self.j)
+        if self.non_adiabatic:
+            # Each J selects a subset of the electronic channels in row order.
+            blocks = []
+            for j in np.unique(self.j):
+                channels = self.electronic_channel[self.j == j]
+                indices = (n_r * channels[:, None] + diagonal).ravel()
+                blocks.append(radial[indices, :][:, indices])
             self.field_free_matrix = block_diag(blocks, format="csr") + diags(
                 potential.ravel(), format="csr"
             )
-            if self.rotational:
-                l_perp_squared, k_y = project_rotational_electronic(
-                    self.electronic_orbitals, self.lambda_values, inversion_parity
-                )
-                radial_scale = 1 / (2 * self.reduced_mass * self.r**2)
-                self.field_free_matrix += rotational_kinetic_operator(
-                    angular, l_perp_squared, k_y, radial_scale
-                )
+            self.field_free_matrix += rotational_kinetic_operator(
+                angular, l_perp_squared, k_y, radial_scale, include_diagonal=False
+            )
             ground_size = n_j0 * n_r
             j0 = self.field_free_matrix[:ground_size, :ground_size].toarray()
             energies, eigenvectors = eigh(j0, subset_by_index=(0, 0))
@@ -401,6 +390,6 @@ class BornHuangDiatomic:
             electronic_orbitals=self.electronic_orbitals,
             state_labels=self.state_labels,
             lambda_values=self.lambda_values,
-            radial_kinetic=self.radial_kinetic,
-            rotational=self.rotational,
+            dboc=self.dboc,
+            non_adiabatic=self.non_adiabatic,
         )

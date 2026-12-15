@@ -169,9 +169,9 @@ The diagonal centrifugal term is
 
 $$T_{\rm rot}(R)=\frac{J(J+1)-\Lambda_n^2}{2\mu R^2}.$$
 
-This diagonal term is the default. Enable the
-[rotational kinetic couplings](#rotational-kinetic-couplings) to include
-transverse electronic angular momentum and Coriolis terms.
+This centrifugal term is present in every mode. The
+[kinetic options](#kinetic-options) add transverse electronic angular
+momentum and Coriolis terms.
 
 Run the [multichannel example](../examples/born_huang_h2plus_multi_channel.py)
 to use the standard 800 nm alignment pulse and a 4-bohr aug-cc-pV5Z setup. The
@@ -269,12 +269,37 @@ polarizability differ by at most 0.01620. The expansion
 size affects alignment even though the total $\Pi$ population at pulse end is
 below $2\times10^{-8}$ in both runs with $\Pi$ states.
 
+## Kinetic options
+
+`BornHuangDiatomic` has two independent kinetic switches. Both default to
+`False`, which uses the scalar radial kinetic energy and the centrifugal term.
+
+- `dboc=True` adds the diagonal Born–Oppenheimer correction from the
+  electronic-channel-diagonal radial and rotational terms.
+- `non_adiabatic=True` adds the symmetry-allowed off-diagonal electronic
+  terms from radial derivatives, transverse electronic angular momentum,
+  and Coriolis coupling.
+
+Set both flags to `True` for the full kinetic operator projected onto the
+retained electronic channels. Either flag requires electronic data computed
+with `include_orbitals=True` at every interior FEM-DVR node. Include the
+outer endpoint in the electronic grid to meet the surface coverage check.
+
+The initial state is the lowest field-free $J=0$ eigenstate of the selected
+model. The off-diagonal terms can mix several $\Sigma_g$ channels in this
+state. Crank–Nicolson uses a sparse LU factorization for the coupled
+calculation. An optional complex absorber enters the propagator after
+initial-state preparation. New results and their archives record the
+`dboc` and `non_adiabatic` flags.
+
+Pass `--dboc`, `--non-adiabatic`, or both in the
+[multichannel example](../examples/born_huang_h2plus_multi_channel.py).
+The example retains the required electronic orbitals automatically.
+See the [Hamiltonian derivation](born_huang_hamiltonian.md) for the full
+operator.
+
 ## Radial kinetic couplings
 
-Set `dboc=True` or `full_radial=True` in `BornHuangDiatomic` to account
-for the radial variation of the electronic orbitals. Supply electronic data
-computed with `include_orbitals=True` at every interior FEM-DVR node. Include
-the outer endpoint in the electronic grid to meet the surface coverage check.
 For fixed $J$, the kinetic matrix between channel $n$ at node $i$ and channel
 $m$ at node $j$ is
 
@@ -286,29 +311,48 @@ cross-geometry AO overlap, so the discretization does not require numerical
 orbital derivatives. The electronic symmetry allows radial couplings within
 a common $\Lambda$ and inversion parity.
 
-- The default `dboc=False, full_radial=False` uses $T_{ij}^{\rm DVR}$ in
-  each independent electronic channel.
-- `dboc=True` keeps only the channel-diagonal blocks of the projected
-  kinetic matrix. In the smooth real-orbital limit under radial refinement,
-  this recovers the diagonal Born–Oppenheimer correction
-  $\langle\partial_R\phi_n\mid\partial_R\phi_n\rangle_e/(2\mu)$.
-- `full_radial=True` also keeps the off-diagonal electronic blocks within
-  the retained basis. It includes the diagonal correction, including when
-  both options are true.
+The radial contribution selected by `dboc=True` replaces the scalar
+channel-diagonal blocks with the same-channel overlaps. As the radial grid
+is refined, this recovers the real-orbital radial DBOC
+$\langle\partial_R\phi_n\mid\partial_R\phi_n\rangle_e/(2\mu)$.
+`non_adiabatic=True` adds the projected blocks with $n\ne m$.
 
-The full radial calculation starts in the lowest field-free $J=0$ eigenstate,
-which can contain several $\Sigma_g$ channels. Crank–Nicolson uses a sparse LU
-factorization of the field-free matrix for the coupled calculation. An
-optional complex absorber enters the propagator after the initial state is
-computed. The result and its archive record the selected `radial_kinetic` as
-`"uncoupled"`, `"dboc"`, or `"coupled"`.
+## Rotational kinetic couplings
 
-The [multichannel example](../examples/born_huang_h2plus_multi_channel.py)
-exposes the same options as `--dboc` and `--full-radial`. To benchmark
-the radial corrections before applying a pulse, compare all three initial
-energies and bond-length distributions on a common $J=0$ grid. The following
-uses the nuclear FEM-DVR mesh and mass from the
-[field-free NBO benchmark](nbo_wavefunction_fidelity.md).
+At a fixed $R$ and $J$, the rotational operator adds the electronic matrix
+$\langle a|L_\perp^2|b\rangle_e/(2\mu R^2)$ between same-parity channels with
+equal $\Lambda$, where $L_\perp^2=L_x^2+L_y^2$ in the molecular frame.
+The diagonal entries contribute to the DBOC. The off-diagonal entries
+contribute to the nonadiabatic couplings, along with the Coriolis term
+between same-parity channels with adjacent $\Lambda$.
+For the real cosine orbitals and $K_y=-iL_y$, the latter is
+
+$$T_{ab}^{\mathrm{Cor}}(R;J)=-\frac{2(\Lambda_a-\Lambda_b)\sqrt{J(J+1)-m(m+1)}}{2\mu R^2}\langle a|K_y|b\rangle_e,\qquad m=\min(\Lambda_a,\Lambda_b).$$
+
+$K_y$ has a real antisymmetric matrix in this basis. The factor
+$\Lambda_a-\Lambda_b$ is antisymmetric as well, so the Coriolis matrix is
+real symmetric. Analytic Gaussian integrals give the overlaps of the
+angular derivatives, including parts of the orbital derivatives outside
+the retained space. The $J=0$ ground-state calculation retains the
+$L_\perp^2$ term in the $\Sigma_g$ block. Coriolis coupling requires adjacent
+projections allowed by $J$.
+[Rotational kinetic operator in a diatomic basis](https://www.sciencedirect.com/science/article/pii/S0010465516000023)
+
+In a rotation-only benchmark on the 41-node, 12-bohr radial grid, an
+aug-cc-pV5Z calculation with $16\Sigma+16\Pi+18\Delta$ channels used the
+baseline radial operator and all projected rotational terms. It gave a
+$J=0$ energy shift of $3.965\times10^{-5}\,E_h$.
+The lowest $J=2$ and $J=4$ levels shift relative to the $J=0$ ground state
+by $3.061\times10^{-8}\,E_h$ and $1.045\times10^{-7}\,E_h$, respectively.
+Field-free Crank–Nicolson propagation of a two-eigenstate superposition
+in each fixed-$J$ block agrees with the corresponding discrete eigenphases
+to within $5.4\times10^{-14}$ per amplitude.
+
+### Comparing kinetic options at J=0
+
+Compare the initial energies and bond-length distributions under all four
+flag combinations on the same grid. This example uses the nuclear mesh and
+mass from the [field-free NBO benchmark](nbo_wavefunction_fidelity.md).
 
 ```python
 from born_oppenheimer_dynamics import BornHuangDiatomic, compute_h2plus_gto_channels
@@ -322,7 +366,7 @@ data = compute_h2plus_gto_channels(
     n_sigma_u=0,
     include_orbitals=True,
 )
-for options in ({}, {"dboc": True}, {"full_radial": True}):
+for dboc, non_adiabatic in ((False, False), (True, False), (False, True), (True, True)):
     calculation = BornHuangDiatomic(
         data,
         **grid_options,
@@ -330,51 +374,16 @@ for options in ({}, {"dboc": True}, {"full_radial": True}):
         reduced_mass_override=918.076336713,
         final_time=1.0,
         time_step=0.25,
-        **options,
+        dboc=dboc,
+        non_adiabatic=non_adiabatic,
     )
-    print(calculation.initial_energy)
+    print(dboc, non_adiabatic, calculation.initial_energy)
 ```
 
 Use `calculation.run().radial_probability[0]` for the initial bond-length
-distribution. The GTO orbitals still use the clamped-nuclei electronic mass,
-while the NBO benchmark uses the electronic Jacobi reduced mass.
-
-## Rotational kinetic couplings
-
-Set `rotational=True` in `BornHuangDiatomic` to include the spin-free
-rotational kinetic correction projected onto the retained electronic states.
-The option defaults to `False` and can be combined with any radial kinetic
-mode. The electronic data must contain orbitals from
-`compute_h2plus_gto_channels(include_orbitals=True, ...)` at every interior
-FEM-DVR node. The [multichannel example](../examples/born_huang_h2plus_multi_channel.py)
-requests these orbitals when invoked with `--rotational`.
-
-At a fixed $R$ and $J$, the rotational operator adds the electronic matrix
-$\langle a|L_\perp^2|b\rangle_e/(2\mu R^2)$ between same-parity channels with
-equal $\Lambda$, where $L_\perp^2=L_x^2+L_y^2$ in the molecular frame. It also
-adds a Coriolis term between same-parity channels with adjacent $\Lambda$.
-For the real cosine orbitals and $K_y=-iL_y$, the latter is
-
-$$T_{ab}^{\mathrm{Cor}}(R;J)=-\frac{2(\Lambda_a-\Lambda_b)\sqrt{J(J+1)-m(m+1)}}{2\mu R^2}\langle a|K_y|b\rangle_e,\qquad m=\min(\Lambda_a,\Lambda_b).$$
-
-$K_y$ has a real antisymmetric matrix in this basis. The factor
-$\Lambda_a-\Lambda_b$ is antisymmetric as well, so the Coriolis matrix is
-real symmetric. Analytic Gaussian integrals give the overlaps of the
-angular derivatives, including parts of the orbital derivatives outside
-the retained space. The $J=0$ ground-state calculation retains the
-$L_\perp^2$ term in the $\Sigma_g$ block. Coriolis coupling requires adjacent
-projections allowed by $J$. The `rotational` field in the result and archive
-records whether these terms were included.
-[Rotational kinetic operator in a diatomic basis](https://www.sciencedirect.com/science/article/pii/S0010465516000023)
-
-On the 41-node, 12-bohr radial grid, the aug-cc-pV5Z calculation with
-$16\Sigma+16\Pi+18\Delta$ channels and the baseline radial operator gives a
-$J=0$ energy shift of $3.965\times10^{-5}\,E_h$ from the rotational correction.
-The lowest $J=2$ and $J=4$ levels shift relative to the $J=0$ ground state
-by $3.061\times10^{-8}\,E_h$ and $1.045\times10^{-7}\,E_h$, respectively.
-Field-free Crank–Nicolson propagation of a two-eigenstate superposition
-in each fixed-$J$ block agrees with the corresponding discrete eigenphases
-to within $5.4\times10^{-14}$ per amplitude.
+distribution. The GTO orbitals use the clamped-nuclei electronic mass.
+The NBO benchmark uses the electronic Jacobi reduced mass, and its
+radial-only comparisons also use different kinetic operators.
 
 ## Electron and proton density movie
 

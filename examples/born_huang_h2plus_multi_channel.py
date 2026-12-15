@@ -89,15 +89,11 @@ def main():
     parser.add_argument("--sample-interval", type=int, default=16)
     parser.add_argument(
         "--dboc", action="store_true",
-        help="Use channel-diagonal orbital overlaps in the radial kinetic energy.",
+        help="Include diagonal electronic corrections to radial and rotational kinetic energy.",
     )
     parser.add_argument(
-        "--full-radial", action="store_true",
-        help="Use all symmetry-allowed radial kinetic couplings, including the DBOC.",
-    )
-    parser.add_argument(
-        "--rotational", action="store_true",
-        help="Include the electronic angular kinetic and Coriolis corrections.",
+        "--non-adiabatic", action="store_true",
+        help="Include off-diagonal radial and rotational kinetic couplings.",
     )
     parser.add_argument(
         "--rotor-response", choices=("static", "dynamic", "both"), default="both",
@@ -123,7 +119,7 @@ def main():
         n_pi_u=args.n_pi_u,
         n_delta_g=args.n_delta_g,
         n_delta_u=args.n_delta_u,
-        include_orbitals=args.dboc or args.full_radial or args.rotational,
+        include_orbitals=args.dboc or args.non_adiabatic,
     )
     pulse = TrigonometricGaussianLaser(
         E0=0.058, omega=0.057, phase=0.0, sigma=745.0, n=2, gauge="length"
@@ -139,11 +135,11 @@ def main():
     snapshot_times = (0.0, (pulse_steps // 2) * time_step, pulse.t_end, options["final_time"])
     explicit = BornHuangDiatomic(
         data, **GRID_OPTIONS, j_max=args.j_max, dboc=args.dboc,
-        full_radial=args.full_radial, rotational=args.rotational, **options,
+        non_adiabatic=args.non_adiabatic, **options,
     ).run(snapshot_times=snapshot_times, progress=True)
     explicit.save(args.output_dir / "explicit_channels.npz")
-    print(f"Born–Huang radial kinetic model: {explicit.radial_kinetic}")
-    print(f"Born–Huang rotational kinetic correction: {explicit.rotational}")
+    print(f"Born–Huang DBOC: {explicit.dboc}")
+    print(f"Born–Huang nonadiabatic kinetic couplings: {explicit.non_adiabatic}")
     lambda_values = np.abs(np.asarray(explicit.lambda_values))
     pi_indices = lambda_values == 1
     pi_population = explicit.electronic_populations[:, pi_indices].sum(axis=1)

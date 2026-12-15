@@ -4,14 +4,17 @@ import numpy as np
 from scipy.sparse import csr_matrix
 
 
-def rotational_kinetic_operator(angular, l_perp_squared, k_y, radial_scale):
+def rotational_kinetic_operator(
+    angular, l_perp_squared, k_y, radial_scale, *, include_diagonal=True
+):
     r"""Assemble the additional kinetic terms in the channel-major DVR basis.
 
     The existing diagonal term ``(J(J+1) - Lambda**2) / (2 mu R**2)``
     remains in the field-free Hamiltonian. For equal Lambda, add the
     electronic matrix elements of ``L_x**2 + L_y**2``. For adjacent Lambda,
     add the Coriolis coupling from ``K_y = -i L_y`` in the normalized real
-    cosine basis. Both contributions are local in R and conserve J.
+    cosine basis. Both contributions are local in R and conserve J. Set
+    ``include_diagonal=False`` to keep only interchannel couplings.
     """
     l_perp_squared = np.asarray(l_perp_squared)
     k_y = np.asarray(k_y)
@@ -39,7 +42,9 @@ def rotational_kinetic_operator(angular, l_perp_squared, k_y, radial_scale):
         j_rows = np.flatnonzero(angular.j == j)
         j_lambdas = angular.lambda_values[j_rows]
         delta_lambda = j_lambdas[:, None] - j_lambdas[None, :]
-        rows, columns = np.nonzero(np.triu(np.abs(delta_lambda) <= 1))
+        rows, columns = np.nonzero(
+            np.triu(np.abs(delta_lambda) <= 1, k=0 if include_diagonal else 1)
+        )
         row_channels = channels[j_rows[rows]]
         column_channels = channels[j_rows[columns]]
         delta = delta_lambda[rows, columns]
