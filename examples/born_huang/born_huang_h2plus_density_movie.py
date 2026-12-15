@@ -1,6 +1,7 @@
 """Save laboratory-frame electron and proton density movies of H2+."""
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,9 @@ from born_oppenheimer_dynamics.born_huang import BornHuangResult
 from born_oppenheimer_dynamics.vibrational_rotor.electronic_density import (
     _body_frame_points,
 )
+
+# Reuse the vibrational-rotor movie tools when this example is run as a script.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vib_rotor"))
 from plot_vibrational_rotor_h2plus_density import render_density_movie
 from vibrational_rotor_h2plus_density_movie import proton_plane_interpolants
 

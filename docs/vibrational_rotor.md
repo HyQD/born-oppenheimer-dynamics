@@ -143,7 +143,7 @@ retained ℓ values, electric field, and iterative-solver diagnostics. Use
 `sample_interval` to reduce the number of stored time samples and
 `result.save("result.npz")` to write a compressed archive.
 
-See [`vibrational_rotor_h2plus.py`](../examples/vibrational_rotor_h2plus.py) for
+See [`vibrational_rotor_h2plus.py`](../examples/vib_rotor/vibrational_rotor_h2plus.py) for
 a complete calculation and plots.
 
 ## Field-dressed wavefunction snapshots
@@ -206,7 +206,7 @@ $1/R$ factor of the physical nuclear wavefunction. A real-space reconstruction
 also requires the corresponding electronic eigenfunctions in the same phase
 convention as the transition data.
 
-See [`vibrational_rotor_h2plus_dressing.py`](../examples/vibrational_rotor_h2plus_dressing.py)
+See [`vibrational_rotor_h2plus_dressing.py`](../examples/vib_rotor/vibrational_rotor_h2plus_dressing.py)
 for a runnable 800 nm example with snapshots at the start, center, and end of
 the pulse.
 
@@ -271,7 +271,7 @@ one thread.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/vibrational_rotor_h2plus_density_movie.py
+  python examples/vib_rotor/vibrational_rotor_h2plus_density_movie.py
 ```
 
 The example uses the 800 nm alignment pulse from `vibrational_rotor_h2plus.py`
@@ -301,7 +301,7 @@ Use `--frames-only` to stop after saving the numerical results or
 from the default output directory, run
 
 ```sh
-python examples/plot_vibrational_rotor_h2plus_density.py \
+python examples/vib_rotor/plot_vibrational_rotor_h2plus_density.py \
   workspace/h2plus_density_movie/density_frames.npz \
   workspace/h2plus_density_movie/h2plus_alignment_density.mov
 ```
