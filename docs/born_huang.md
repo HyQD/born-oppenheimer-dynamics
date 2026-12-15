@@ -63,6 +63,26 @@ electronic channel index is `0` for $g$ and `1` for $u$.
 $\chi_n$ on the supplied angles, with shape `(2, n_R, n_theta)`. See the
 [runnable example](../examples/born_huang/h2p.py) for the calculation setup.
 
+## Alignment from the isotropic ground state
+
+The [alignment example](../examples/born_huang/h2p_alignment.py) starts from
+the lowest field-free $J=0$ state, where $\langle\cos^2\theta\rangle=1/3$.
+It propagates the retained $\Sigma$ and $\Pi$ channels on a 12-bohr FEM-DVR
+grid with three 4-bohr elements and 15 points per element. The Manolopoulos
+CAP uses the nuclear reduced mass and starts at 8 bohr. It acts during
+propagation, after preparation of the field-free ground state. The plot
+shows the raw alignment during and after the standard 800 nm pulse.
+Edit the settings directly in the script. Set `cap = None` to disable
+absorption.
+
+```sh
+PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/born_huang/h2p_alignment.py
+```
+
+The example saves `alignment.png` and `trajectory.npz` under
+`workspace/h2p_alignment/`.
+
 ## Comparison with the effective vibrational rotor
 
 The comparison examples use `compute_h2plus_gto` for the reference vibrational
