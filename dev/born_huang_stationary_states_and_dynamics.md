@@ -1,6 +1,6 @@
 # Born–Huang stationary states and dynamics implementation plan
 
-Phases 1–4 are complete on `born_huang_stationary_states`. Phase 5 is planned.
+Phases 1–5 are complete on `born_huang_stationary_states`.
 
 ## Goal and scope
 
@@ -165,7 +165,7 @@ archive reader.
   finite-box eigenvalues. Run the examples and the test suite in
   `scipy-1.18.0`.
 
-[Stationary levels example](../examples/born_huang/h2p_levels.py),
+[Stationary-state example](../examples/born_huang/h2p_stationary_states.py),
 [excited-state propagation example](../examples/born_huang/h2p_excited_state.py),
 and [model documentation](../docs/born_huang.md#lowest-field-free-levels-at-fixed-j).
 
@@ -196,3 +196,4 @@ $\Sigma_g,J=0\to\Sigma_u,J=1$, where the lab-$z$ strength is
 $|d_z|^2 F_{fi}/3$. Check a radially varying dipole against direct
 quadrature and verify zero strength for same-parity or forbidden
 $\Delta J$ pairs in the retained basis.
+[Transition postprocessing](../born_oppenheimer_dynamics/born_huang/transitions.py)

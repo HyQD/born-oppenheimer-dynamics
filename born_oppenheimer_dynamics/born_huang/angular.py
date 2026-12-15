@@ -170,3 +170,23 @@ def build_angular_basis(j_max, lambda_values, inversion_parity):
         np.arange(j_max + 1), lambda_values, inversion_parity,
     )
     return build_angular_operators(layout)
+
+
+def build_lab_z_dipole(angular, dipole_matrix):
+    """Assemble the lab-z dipole, which couples angular rows at each radius."""
+    radial_size = len(dipole_matrix)
+    radial_indices = np.arange(radial_size)
+    size = len(angular.j) * radial_size
+    operator = csr_matrix((size, size), dtype=float)
+    for axis, matrix in ((0, angular.dipole_x), (2, angular.dipole_z)):
+        entries = matrix.tocoo()
+        target = angular.electronic_channel[entries.row]
+        source = angular.electronic_channel[entries.col]
+        dipoles = dipole_matrix[:, target, source, axis].T
+        values = entries.data[:, None] * dipoles
+        rows = entries.row[:, None] * radial_size + radial_indices
+        columns = entries.col[:, None] * radial_size + radial_indices
+        operator += csr_matrix(
+            (values.ravel(), (rows.ravel(), columns.ravel())), shape=(size, size)
+        )
+    return operator

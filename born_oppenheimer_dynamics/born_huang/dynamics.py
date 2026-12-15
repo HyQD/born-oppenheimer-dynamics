@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 import numpy as np
-from scipy.sparse import csr_matrix, diags
+from scipy.sparse import diags
 
 from .._diatomic_grid import (
     _finite_real,
@@ -17,7 +17,12 @@ from .._diatomic_grid import (
 from .._propagator import SplitCrankNicolson, StepDiagnostics
 from ..electronic_structure import H2PlusSigmaChannels
 from ._field_free import as_electronic_channels, build_field_free_hamiltonian
-from .angular import build_angular_operators
+from ._state_basis import (
+    amplitudes_in_channel_order,
+    require_matching_electronic_basis,
+    require_matching_grid,
+)
+from .angular import build_angular_operators, build_lab_z_dipole
 from .result import BornHuangResult, BornHuangSnapshot
 from .stationary_states import (
     BornHuangStateLabel,
@@ -26,12 +31,6 @@ from .stationary_states import (
 )
 
 __all__ = ["BornHuangDiatomic"]
-
-
-def _same_basis_array(first, second):
-    return np.shape(first) == np.shape(second) and np.allclose(
-        first, second, rtol=0, atol=1e-12
-    )
 
 
 def _length_gauge_fields(fields):
@@ -165,7 +164,7 @@ class BornHuangDiatomic:
         self.j = angular.j
         self.electronic_channel = angular.electronic_channel
         self._angular_alignment = angular.cos2
-        self._dipole_operator = self._make_dipole_operator(angular)
+        self._dipole_operator = build_lab_z_dipole(angular, self.dipole_matrix)
         # The lab dipole is real symmetric, so the maximum row sum bounds its 2-norm.
         self._dipole_norm = float(np.max(abs(self._dipole_operator).sum(axis=1)))
 
@@ -240,66 +239,20 @@ class BornHuangDiatomic:
         """Match the stationary basis and place its amplitudes in the J rows."""
         rows = self._initial_rows(state.label.j)
         basis = state.basis
-        if not (
-            _same_basis_array(basis.radial_grid, self.r)
-            and _same_basis_array(basis.radial_weights, self.radial_weights)
-        ):
-            raise ValueError(
-                "The stationary state's radial grid and weights must match dynamics."
-            )
-        source = basis.channels
-        if (
-            source.state_labels != channels.state_labels
-            or not np.array_equal(source.lambda_values, channels.lambda_values)
-            or not np.array_equal(source.inversion_parity, channels.inversion_parity)
-        ):
-            raise ValueError(
-                "The stationary state's electronic channel identities must match dynamics."
-            )
-        self._validate_electronic_basis(basis)
-
-        source_rows = np.asarray(state.electronic_channel)
-        target_channels = self.electronic_channel[rows]
-        if (
-            source_rows.ndim != 1
-            or source_rows.dtype.kind not in "iu"
-            or not np.array_equal(np.sort(source_rows), target_channels)
-        ):
-            raise ValueError("The stationary state's channel rows must match its J block.")
-        amplitudes = np.asarray(state.nuclear_state)
-        if amplitudes.shape != (len(rows), len(self.r)):
-            raise ValueError("The stationary state has incompatible amplitude dimensions.")
+        require_matching_grid(basis, self.r, self.radial_weights)
+        require_matching_electronic_basis(
+            basis,
+            channels,
+            self.electronic_orbitals,
+            self.electronic_energy,
+            self.dipole_matrix,
+        )
+        amplitudes = amplitudes_in_channel_order(
+            state, self.electronic_channel[rows], len(self.r)
+        )
         embedded = np.zeros((len(self.j), len(self.r)), dtype=amplitudes.dtype)
-        embedded[rows[np.searchsorted(target_channels, source_rows)]] = amplitudes
+        embedded[rows] = amplitudes
         return embedded
-
-    def _validate_electronic_basis(self, basis):
-        source = basis.electronic_orbitals
-        target = self.electronic_orbitals
-        if source is None and target is None:
-            energies, dipoles = basis.channels.interpolate(basis.radial_grid)
-            if not (
-                _same_basis_array(energies, self.electronic_energy)
-                and _same_basis_array(dipoles, self.dipole_matrix)
-            ):
-                raise ValueError(
-                    "Without stored orbitals, the stationary state's electronic energies "
-                    "and signed dipoles must match dynamics."
-                )
-            return
-        if (
-            source is None
-            or target is None
-            or source.basis_text != target.basis_text
-            or source.state_labels != target.state_labels
-            or not _same_basis_array(
-                source.internuclear_distance, target.internuclear_distance
-            )
-            or not _same_basis_array(source.coefficients, target.coefficients)
-        ):
-            raise ValueError(
-                "The stationary state's electronic orbitals and phases must match dynamics."
-            )
 
     def _weighted_wavepacket(self, amplitudes):
         expected = (len(self.j), len(self.r))
@@ -337,25 +290,6 @@ class BornHuangDiatomic:
         """Return the summed real length-gauge electric field."""
         value = np.asarray(sum(np.asarray(field(time)) for field in self.fields))
         return _finite_real(value.item() if value.ndim == 0 else value, "electric field")
-
-    def _make_dipole_operator(self, angular):
-        """Assemble the lab dipole, which couples rows only at the same radius."""
-        radial_size = len(self.r)
-        radial_indices = np.arange(radial_size)
-        size = len(self.j) * radial_size
-        operator = csr_matrix((size, size), dtype=float)
-        for axis, matrix in ((0, angular.dipole_x), (2, angular.dipole_z)):
-            entries = matrix.tocoo()
-            target = self.electronic_channel[entries.row]
-            source = self.electronic_channel[entries.col]
-            dipoles = self.dipole_matrix[:, target, source, axis].T
-            values = entries.data[:, None] * dipoles
-            rows = entries.row[:, None] * radial_size + radial_indices
-            columns = entries.col[:, None] * radial_size + radial_indices
-            operator += csr_matrix(
-                (values.ravel(), (rows.ravel(), columns.ravel())), shape=(size, size)
-            )
-        return operator
 
     def _apply_dipole(self, state):
         return (self._dipole_operator @ state.ravel()).reshape(state.shape)

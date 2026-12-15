@@ -413,13 +413,13 @@ radial-only comparisons also use different kinetic operators.
 `born_huang.stationary_states.compute_stationary_states` computes the lowest
 `n_states` field-free eigenpairs at each value in `j_values`. It takes the
 same radial grid, reduced-mass, and kinetic options as `BornHuangDiatomic`.
-The [level example](../examples/born_huang/h2p_levels.py) uses
-the same aug-cc-pV5Z electronic data to compare the uncorrected Hamiltonian,
-DBOC alone, and DBOC with nonadiabatic couplings.
+The [stationary-state example](../examples/born_huang/h2p_stationary_states.py)
+uses the same aug-cc-pV5Z electronic data to compare the uncorrected
+Hamiltonian, DBOC alone, and DBOC with nonadiabatic couplings.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/h2p_levels.py
+  python examples/born_huang/h2p_stationary_states.py
 ```
 
 Set `j_values` and `n_states` at the top of the script. The example prints
@@ -460,7 +460,8 @@ includes a factor of $1/R$ in addition to the angular expansion.
 Use a `BornHuangStateLabel` to solve for an eigenstate of the propagation
 Hamiltonian, or pass a state computed on the same radial grid and in the
 same electronic basis to reuse its amplitudes. Here `channels` is the
-electronic data for the grid defined by `grid_options` in the level example.
+electronic data for the grid defined by `grid_options` in the stationary-state
+example.
 
 ```python
 from born_oppenheimer_dynamics import BornHuangDiatomic
@@ -505,6 +506,67 @@ counterpart on the same grid.
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python examples/born_huang/h2p_excited_state.py
+```
+
+### Franck–Condon factors and dipole strengths
+
+Both functions accept a stationary state or a nonempty iterable of stationary
+states for `initial` and `final`. They return a matrix of shape
+`(n_final, n_initial)` in the order supplied. The states must share the active
+radial nodes and FEM-DVR weights.
+
+`franck_condon_factors` requires each state to occupy a single electronic
+channel. It returns the dimensionless squared overlap of the reduced radial
+amplitudes, including for levels on different electronic channels.
+
+$$F_{fi}=\left|\sum_k w_k\,u_f^*(R_k)u_i(R_k)\right|^2.$$
+
+The [Franck–Condon example](../examples/born_huang/h2p_franck_condon.py)
+compares the uncorrected and DBOC results from the $1s\sigma_g$, $J=0$
+ground state to the $2p\sigma_u$, $J=1$ ladder. It uses the same radial
+grid and electronic data throughout. DBOC adds the diagonal kinetic
+corrections and preserves each radial level's single electronic channel.
+The example prints the largest uncorrected factors alongside the DBOC
+values and sums each column over the complete finite-box ladder.
+
+```sh
+PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/born_huang/h2p_franck_condon.py
+```
+
+`transition_strengths` also supports states that mix several electronic
+channels. It sums the radial, rotational, and electronic contributions to
+the lab-$z$ dipole amplitude coherently and returns its squared magnitude in
+$(e a_0)^2$.
+
+$$S_{fi}^{(z)}=\left|\sum_k w_k\,u_f(R_k)^\dagger\,d_z^{\mathrm{lab}}(R_k)\,u_i(R_k)\right|^2.$$
+
+Here $u_i$ and $u_f$ are vectors over the common angular and electronic rows.
+The dipole calculation requires matching ordered electronic channel identities,
+signed dipoles, and electronic phases in the two sets. It uses the same
+lab-$z$ dipole operator and selection rules as propagation.
+
+The `channels` and matching `grid_options` from the stationary-state example
+can also be used for transitions from the $J=0$ ground state to the three
+lowest $J=1$ levels. Independent electronic channels allow both functions to
+use the same set of levels.
+
+```python
+from born_oppenheimer_dynamics.born_huang.stationary_states import (
+    BornHuangStateLabel,
+    compute_stationary_states,
+)
+from born_oppenheimer_dynamics.born_huang.transitions import (
+    franck_condon_factors,
+    transition_strengths,
+)
+
+states = compute_stationary_states(channels, j_values=(0, 1), n_states=3, **grid_options)
+initial = states[BornHuangStateLabel(j=0, level=0)]
+final = [states[BornHuangStateLabel(j=1, level=level)] for level in range(3)]
+
+factors = franck_condon_factors(initial, final)
+strengths = transition_strengths(initial, final)
 ```
 
 ## Electron and proton density movie
