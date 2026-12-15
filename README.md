@@ -12,6 +12,7 @@ numerical components:
 - [H2+ electronic properties](docs/h2plus_electronic_properties.md)
 - [Rigid-rotor model](docs/rigid_rotor.md)
 - [Vibrational-rotor model](docs/vibrational_rotor.md)
+- [Born–Huang model for H2+ with Σ, Π, and Δ channels](docs/born_huang.md)
 - [Electric-field interaction](docs/electric_fields.md)
 - [Crank–Nicolson time propagation](docs/time_propagation.md)
 

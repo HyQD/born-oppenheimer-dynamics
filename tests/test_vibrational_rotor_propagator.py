@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from scipy.sparse import csr_array
 
 from born_oppenheimer_dynamics.vibrational_rotor.propagator import (
     SplitCrankNicolson,
@@ -103,4 +104,40 @@ def test_complex_absorbing_potential_has_crank_nicolson_decay_factor():
     decay_factor = (1 - c * gamma) / (1 + c * gamma)
     np.testing.assert_allclose(propagated, decay_factor[None, :] * state)
     assert np.linalg.norm(propagated) < np.linalg.norm(state)
+    assert diagnostics.residual_norm < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("field_value", "contraction_limit", "expected_method"),
+    [(0.0, 0.8, "field-free"), (0.6, 0.8, "fixed-point"), (0.6, 1e-6, "bicgstab")],
+)
+def test_sparse_coupled_crank_nicolson_matches_dense_solve(
+    field_value, contraction_limit, expected_method
+):
+    h0 = np.diag(np.linspace(0.2, 0.7, 6) - 0.1j)
+    h0[0, 4] = h0[4, 0] = -0.2
+    h0[1, 2] = h0[2, 1] = 0.15
+    coupling = np.linspace(-0.3, 0.1, 6)
+    state = np.array([[0.6, 0.1j, -0.3], [0.15j, -0.4j, 0.2]])
+    coupling_grid = coupling.reshape(state.shape)
+    propagator = SplitCrankNicolson(
+        csr_array(h0),
+        state_shape=state.shape,
+        time_step=0.2,
+        field=lambda time: field_value,
+        interaction=lambda values, field: field * coupling_grid * values,
+        interaction_bound=lambda field: abs(field) * np.max(np.abs(coupling)),
+        atol=1e-13,
+        contraction_limit=contraction_limit,
+    )
+    propagated, diagnostics = propagator.step(state, 0.0)
+
+    identity = np.eye(state.size)
+    hamiltonian = h0 + field_value * np.diag(coupling)
+    expected = np.linalg.solve(
+        identity + 1j * propagator.c * hamiltonian,
+        (identity - 1j * propagator.c * hamiltonian) @ state.ravel(),
+    ).reshape(state.shape)
+    np.testing.assert_allclose(propagated, expected, atol=2e-13, rtol=0)
+    assert diagnostics.method == expected_method
     assert diagnostics.residual_norm < 1e-12

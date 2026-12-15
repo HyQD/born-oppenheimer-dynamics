@@ -57,11 +57,11 @@ def _radial_grid(values):
     return distance
 
 
-def _state_labels(values):
+def _state_labels(values, *, allow_empty=False):
     labels = tuple(values)
     if (
         isinstance(values, str)
-        or not labels
+        or (not labels and not allow_empty)
         or not all(isinstance(label, str) and label for label in labels)
         or len(set(labels)) != len(labels)
     ):
@@ -194,7 +194,8 @@ class ElectronicOrbitals:
 
     ``coefficients`` has shape ``(n_R, n_AO, 1 + n_excited)`` in PySCF AO
     order. The first orbital at each radius is the ground state. Excited
-    columns correspond to ``state_labels``; an all-zero column marks a
+    columns correspond to ``state_labels``, which may be empty for a
+    ground-only calculation. An all-zero excited-state column marks a
     channel absent from the retained space at that geometry. ``basis_text``
     is the hydrogen basis definition in NWChem format used for the solve.
     """
@@ -206,7 +207,7 @@ class ElectronicOrbitals:
 
     def __post_init__(self):
         distance = _radial_grid(self.internuclear_distance)
-        labels = _state_labels(self.state_labels)
+        labels = _state_labels(self.state_labels, allow_empty=True)
         coefficients = _readonly_numeric_array(self.coefficients, "coefficients")
         if (
             coefficients.ndim != 3

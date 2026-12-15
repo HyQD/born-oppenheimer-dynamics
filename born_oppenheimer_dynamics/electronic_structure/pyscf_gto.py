@@ -5,14 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import version
-from numbers import Real
+from numbers import Integral, Real
 from types import MappingProxyType
 
 import numpy as np
 from scipy.linalg import eigh
+from scipy.optimize import linear_sum_assignment
 
 from .grids import radial_grid_from_range
-from .results import DiatomicElectronicData, _radial_grid
+from .h2plus_channels import H2PlusElectronicChannels, _axial_dipole_mask
+from .results import DiatomicElectronicData, ElectronicOrbitals, _radial_grid
+from .sigma_channels import H2PlusSigmaChannels
 from .transition_tracking import _H2PlusTransitionTracker
 
 
@@ -268,6 +271,14 @@ class _H2PlusGTOBackend:
             self._gto, self._parsed_basis, distance, symmetry_adapted=symmetry_adapted
         )
 
+    def symmetry_blocks(self):
+        """Return the geometry-independent symmetry-adapted AO combinations."""
+        if self._symmetry_blocks is None:
+            # Generate the AO combinations where PySCF clearly resolves both centers.
+            reference = self.build_molecule(2.0, symmetry_adapted=True)
+            self._symmetry_blocks = tuple(zip(reference.irrep_name, reference.symm_orb))
+        return self._symmetry_blocks
+
     def solve(self, internuclear_distance, *, symmetry_adapted=False):
         """Return the complete retained finite-basis spectrum at one distance."""
         integrals = self.ao_integrals(internuclear_distance)
@@ -279,19 +290,12 @@ class _H2PlusGTOBackend:
 
         labels = None
         if symmetry_adapted:
-            if self._symmetry_blocks is None:
-                # The same AO combinations carry each irrep at every R.
-                # Generate them where PySCF clearly resolves both centers.
-                reference = self.build_molecule(2.0, symmetry_adapted=True)
-                self._symmetry_blocks = tuple(
-                    zip(reference.irrep_name, reference.symm_orb)
-                )
             energies, coefficients, overlap_eigenvalues, retained_values, labels = (
                 _symmetry_eigh(
                     hamiltonian,
                     overlap,
                     self.linear_dependence_threshold,
-                    self._symmetry_blocks,
+                    self.symmetry_blocks(),
                 )
             )
         else:
@@ -530,6 +534,280 @@ def _off_diagonal_maximum(tensor):
     return np.max(np.abs(off_diagonal), axis=(-2, -1))
 
 
+def _resolve_radial_grid(radial_range, radial_grid):
+    if (radial_range is None) == (radial_grid is None):
+        raise ValueError("Supply exactly one of radial_range and radial_grid.")
+    if radial_grid is None:
+        return radial_grid_from_range(radial_range)
+    return _radial_grid(radial_grid)
+
+
+def compute_h2plus_gto_sigma_channels(
+    *,
+    basis,
+    radial_range=None,
+    radial_grid=None,
+    linear_dependence_threshold=1e-8,
+    include_orbitals=False,
+):
+    """Compute the phase-tracked 1s sigma_g and 2p sigma_u curves of H2+.
+
+    Energies include the nuclear repulsion. The signed transition dipole is
+    along the internuclear axis, oriented from the first H to the second H.
+    Specify either uniform ``radial_range`` or explicit ``radial_grid`` in
+    bohr. This electronic calculation takes no laser frequency.
+    ``include_orbitals=True`` retains the two orbital coefficient arrays
+    in the spherical AO basis with the same phase convention as the dipole.
+    """
+    distances = _resolve_radial_grid(radial_range, radial_grid)
+    if not isinstance(include_orbitals, (bool, np.bool_)):
+        raise TypeError("include_orbitals must be a boolean.")
+    backend = _H2PlusGTOBackend(
+        basis, linear_dependence_threshold=linear_dependence_threshold
+    )
+    energies = np.empty((len(distances), 2))
+    dipoles = np.empty(len(distances))
+    orbital_coefficients = []
+    previous_molecule = None
+    previous_coefficients = None
+    for i, radius in enumerate(distances):
+        point = backend.solve(radius, symmetry_adapted=True)
+        sigma_u = np.flatnonzero(point.symmetry_labels == "A1u")
+        if not sigma_u.size:
+            raise ValueError(
+                f"No sigma_u state survives AO filtering at R={radius:.12g} bohr."
+            )
+        excited = sigma_u[0]
+        coefficients = point.coefficients[:, [0, excited]]
+        if previous_molecule is None:
+            pivots = np.argmax(np.abs(coefficients), axis=0)
+            phases = np.sign(coefficients[pivots, np.arange(2)])
+        else:
+            cross = backend._gto.intor_cross(
+                "int1e_ovlp", previous_molecule, point.molecule
+            )
+            overlaps = np.diag(previous_coefficients.T @ cross @ coefficients)
+            phases = np.where(overlaps < 0, -1, 1)
+        previous_molecule = point.molecule
+        previous_coefficients = coefficients * phases
+        if include_orbitals:
+            orbital_coefficients.append(previous_coefficients)
+
+        gap = point.orbital_energies[excited] - point.orbital_energies[0]
+        energies[i] = point.electronic_energy, point.electronic_energy + gap
+        dipoles[i] = point.dipole_matrix[2, excited, 0] * phases[0] * phases[1]
+
+    orbitals = None
+    if include_orbitals:
+        orbitals = ElectronicOrbitals(
+            distances,
+            np.stack(orbital_coefficients),
+            H2PlusSigmaChannels.state_labels[1:],
+            backend.basis_text,
+        )
+    return H2PlusSigmaChannels(
+        distances,
+        energies,
+        dipoles,
+        metadata={
+            "backend": "pyscf-gto-one-electron",
+            "geometry": "H 0 0 -R/2; H 0 0 R/2",
+            "basis": dict(backend.basis_metadata),
+            "linear_dependence_threshold": backend.linear_dependence_threshold,
+        },
+        electronic_orbitals=orbitals,
+    )
+
+
+def compute_h2plus_gto_channels(
+    *,
+    basis,
+    radial_range=None,
+    radial_grid=None,
+    n_sigma_g=1,
+    n_sigma_u=1,
+    n_pi_g=0,
+    n_pi_u=0,
+    n_delta_g=0,
+    n_delta_u=0,
+    linear_dependence_threshold=1e-8,
+    include_orbitals=False,
+    progress=False,
+):
+    """Compute the retained electronic curves and complete dipole matrix.
+
+    The counts select the lowest states in each symmetry at the first
+    radius. The ground state follows the lowest Sigma_g curve, and the
+    other states are matched by maximum overlap within their own symmetry
+    between successive radii. Pi and Delta counts refer to the real
+    reflection-even cos(Lambda*phi) member of each doublet. Each count may
+    also be ``"all"``, which selects the largest fixed number of states that
+    survive overlap filtering at every radius in that symmetry sector.
+    Energies include the nuclear repulsion. Set ``include_orbitals=True``
+    to store AO coefficients in the same phase convention as the dipoles.
+    Distances in bohr can be supplied as a uniform ``radial_range`` or an
+    explicit ``radial_grid``.
+    """
+    distances = _resolve_radial_grid(radial_range, radial_grid)
+    sectors = (
+        ("A1g", "sigma_g", "n_sigma_g", n_sigma_g, 0, 1, "1s_sigma_g"),
+        ("A1u", "sigma_u", "n_sigma_u", n_sigma_u, 0, -1, "2p_sigma_u"),
+        ("E1gx", "pi_g_x", "n_pi_g", n_pi_g, 1, 1, "pi_g_x_1"),
+        ("E1ux", "pi_u_x", "n_pi_u", n_pi_u, 1, -1, "pi_u_x_1"),
+        ("E2gx", "delta_g_x", "n_delta_g", n_delta_g, 2, 1, "delta_g_x_1"),
+        ("E2ux", "delta_u_x", "n_delta_u", n_delta_u, 2, -1, "delta_u_x_1"),
+    )
+    automatic = []
+    for symmetry, _, name, count, _, _, _ in sectors:
+        if isinstance(count, str) and count == "all":
+            automatic.append(symmetry)
+            continue
+        if isinstance(count, (bool, np.bool_)) or not isinstance(count, Integral):
+            raise TypeError(f"{name} must be an integer or 'all'.")
+        minimum = int(symmetry == "A1g")
+        if count < minimum:
+            raise ValueError(f"{name} must be at least {minimum}.")
+    if not isinstance(include_orbitals, (bool, np.bool_)):
+        raise TypeError("include_orbitals must be a boolean.")
+    if not isinstance(progress, (bool, np.bool_)):
+        raise TypeError("progress must be a boolean.")
+
+    backend = _H2PlusGTOBackend(
+        basis, linear_dependence_threshold=linear_dependence_threshold
+    )
+    common_ranks = (
+        _common_h2plus_symmetry_counts(backend, distances, automatic)
+        if automatic else {}
+    )
+    if common_ranks.get("A1g") == 0:
+        raise ValueError(
+            "n_sigma_g='all' requires at least one A1g channel to survive "
+            "overlap filtering at every radius."
+        )
+    counts = {}
+    labels, lambdas, parities = [], [], []
+    for symmetry, prefix, _, request, lam, parity, first_label in sectors:
+        count = common_ranks.get(symmetry, request)
+        if count:
+            counts[symmetry] = count
+            labels.append(first_label)
+            labels.extend(f"{prefix}_{i}" for i in range(2, count + 1))
+            lambdas.extend([lam] * count)
+            parities.extend([parity] * count)
+    n_states = len(labels)
+    energies = np.empty((len(distances), n_states))
+    dipoles = np.empty((len(distances), n_states, n_states, 3))
+    orbital_coefficients = []
+    tracking_overlaps = []
+    previous_molecule = previous_coefficients = None
+    iterator = distances
+    if progress:
+        from tqdm.auto import tqdm
+
+        iterator = tqdm(distances, desc="H2+ electronic channels")
+
+    for i, radius in enumerate(iterator):
+        point = backend.solve(radius, symmetry_adapted=True)
+        selected, phases, minimum_overlap = _match_h2plus_channels(
+            backend, point, counts, previous_molecule, previous_coefficients
+        )
+        tracking_overlaps.append(minimum_overlap)
+        previous_molecule = point.molecule
+        previous_coefficients = point.coefficients[:, selected] * phases
+        if include_orbitals:
+            orbital_coefficients.append(previous_coefficients)
+
+        energies[i] = point.electronic_energy + (
+            point.orbital_energies[selected] - point.orbital_energies[0]
+        )
+        matrix = point.dipole_matrix[:, selected, :][:, :, selected]
+        dipoles[i] = np.moveaxis(matrix, 0, -1) * np.outer(phases, phases)[:, :, None]
+
+    dipoles[:, ~_axial_dipole_mask(lambdas, parities)] = 0.0
+    orbitals = None
+    if include_orbitals:
+        orbitals = ElectronicOrbitals(
+            distances, np.stack(orbital_coefficients), labels[1:], backend.basis_text
+        )
+    return H2PlusElectronicChannels(
+        distances,
+        energies,
+        dipoles,
+        labels,
+        lambdas,
+        parities,
+        metadata={
+            "backend": "pyscf-gto-one-electron",
+            "system": "H2+",
+            "units": "atomic",
+            "geometry": "H 0 0 -R/2; H 0 0 R/2",
+            "basis": dict(backend.basis_metadata),
+            "linear_dependence_threshold": backend.linear_dependence_threshold,
+            "minimum_channel_tracking_overlap": tracking_overlaps,
+        },
+        electronic_orbitals=orbitals,
+    )
+
+
+def _common_h2plus_symmetry_counts(backend, distances, symmetries):
+    """Find the smallest retained overlap rank of each requested symmetry."""
+    all_blocks = dict(backend.symmetry_blocks())
+    blocks = {label: all_blocks[label] for label in symmetries if label in all_blocks}
+    counts = dict.fromkeys(symmetries, 0)
+    counts.update({label: block.shape[1] for label, block in blocks.items()})
+    for radius in distances:
+        if not any(counts.values()):
+            break
+        overlap = backend.build_molecule(radius).intor_symmetric("int1e_ovlp")
+        for label, block in blocks.items():
+            projected = block.T @ overlap @ block
+            eigenvalues, _ = eigh(0.5 * (projected + projected.T))
+            rank = np.count_nonzero(eigenvalues > backend.linear_dependence_threshold)
+            counts[label] = min(counts[label], rank)
+    return counts
+
+
+def _match_h2plus_channels(backend, point, counts, previous_molecule, previous):
+    """Pick current eigenvectors in the retained channels and align their phases."""
+    cross = None
+    if previous is not None:
+        ao_overlap = backend._gto.intor_cross(
+            "int1e_ovlp", previous_molecule, point.molecule
+        )
+        cross = previous.T @ ao_overlap @ point.coefficients
+
+    selected = []
+    for symmetry, count in counts.items():
+        candidates = np.flatnonzero(point.symmetry_labels == symmetry)
+        if len(candidates) < count:
+            raise ValueError(
+                f"Requested {count} {symmetry} channels but only {len(candidates)} "
+                f"survive AO filtering at R={point.internuclear_distance:.12g} bohr."
+            )
+        # Keep the lowest gerade Sigma eigenstate in the first channel.
+        if symmetry == "A1g":
+            selected.append(candidates[0])
+            candidates = candidates[1:]
+            count -= 1
+        if cross is None:
+            selected.extend(candidates[:count])
+        elif count:
+            rows = slice(len(selected), len(selected) + count)
+            match_overlaps = np.abs(cross[rows, :][:, candidates])
+            _, matched = linear_sum_assignment(match_overlaps, maximize=True)
+            selected.extend(candidates[matched])
+
+    if cross is None:
+        coefficients = point.coefficients[:, selected]
+        pivots = np.argmax(np.abs(coefficients), axis=0)
+        references = coefficients[pivots, np.arange(len(selected))]
+        minimum_overlap = 1.0
+    else:
+        references = cross[np.arange(len(selected)), selected]
+        minimum_overlap = float(np.min(np.abs(references)))
+    return np.asarray(selected), np.where(references < 0, -1, 1), minimum_overlap
+
+
 def compute_h2plus_gto(
     *,
     basis,
@@ -552,13 +830,7 @@ def compute_h2plus_gto(
     and enables transition data. Supply either ``radial_range`` or an explicit
     increasing ``radial_grid`` of positive distances in bohr.
     """
-    if (radial_range is None) == (radial_grid is None):
-        raise ValueError("Supply exactly one of radial_range and radial_grid.")
-    radial_grid = (
-        radial_grid_from_range(radial_range)
-        if radial_grid is None
-        else _radial_grid(radial_grid)
-    )
+    radial_grid = _resolve_radial_grid(radial_range, radial_grid)
     frequency_values = _frequency_array(frequencies)
     transition_strength_threshold = _nonnegative_real(
         transition_strength_threshold, "transition_strength_threshold"
