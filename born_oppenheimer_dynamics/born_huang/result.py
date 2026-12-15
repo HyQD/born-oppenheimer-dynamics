@@ -1,21 +1,23 @@
-"""Results of two-channel Born–Huang propagation."""
+"""Results of Born–Huang channel propagation."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
 
 import numpy as np
-from scipy.special import sph_harm_y
 
 from ..electronic_structure.results import ElectronicOrbitals
+from ..electronic_structure.sigma_channels import H2PlusSigmaChannels
+from .angular import angular_values
 
 
 @dataclass(frozen=True)
 class BornHuangSnapshot:
-    """Unweighted reduced amplitudes u_J(R) at a propagation step.
+    """Unweighted reduced amplitudes at a propagation step.
 
     Each row of ``nuclear_state`` belongs to the electronic channel indicated
-    by ``electronic_channel`` (0 for gerade and 1 for ungerade).
+    by ``electronic_channel`` and has angular momentum ``j``. The electronic
+    labels and Lambda values are in channel order.
     """
 
     time: float
@@ -23,20 +25,19 @@ class BornHuangSnapshot:
     radial_grid: np.ndarray
     j: np.ndarray
     electronic_channel: np.ndarray
+    state_labels: tuple[str, ...] = H2PlusSigmaChannels.state_labels
+    lambda_values: tuple[int, ...] = (0, 0)
 
     def born_huang_channels(self, theta):
-        """Return physical amplitudes with shape (2, n_R, n_theta)."""
-        angles = np.asarray(theta)
-        if (
-            angles.ndim > 1
-            or angles.dtype.kind not in "iuf"
-            or not np.all(np.isfinite(angles))
-            or np.any((angles < 0) | (angles > np.pi))
-        ):
-            raise ValueError("theta must contain finite polar angles in [0, pi].")
-        harmonics = sph_harm_y(self.j[:, None], 0, np.atleast_1d(angles)[None, :], 0)
+        """Return physical channel amplitudes with shape (n_states, n_R, n_theta).
+
+        The molecular frame has zero roll and its x axis lies in the plane
+        containing the internuclear axis and laboratory z.
+        """
+        projection = np.asarray(self.lambda_values)[self.electronic_channel]
+        harmonics = angular_values(self.j, projection, theta)
         channels = []
-        for electronic_index in range(2):
+        for electronic_index in range(len(self.state_labels)):
             rows = self.electronic_channel == electronic_index
             reduced = self.nuclear_state[rows].T @ harmonics[rows]
             channels.append(reduced / self.radial_grid[:, None])
@@ -47,12 +48,13 @@ class BornHuangSnapshot:
 class BornHuangResult:
     """Observables and propagated channel amplitudes for H2+.
 
-    ``electronic_populations`` has columns gerade then ungerade and their sum
-    is the surviving nuclear norm. ``radial_probability`` integrates to that
+    ``electronic_populations`` has one column per ``state_labels`` entry, and
+    their sum is the surviving nuclear norm. ``radial_probability`` integrates to that
     norm with ``radial_weights``. ``final_state`` and snapshots contain physical
     reduced amplitudes without the DVR square-root quadrature weights.
     Optional ``electronic_orbitals`` holds the phase-matched GTO coefficients
     once for the entire trajectory, on the interior radial nodes.
+    ``radial_kinetic`` and ``rotational`` record the nuclear kinetic options.
     """
 
     times: np.ndarray
@@ -75,6 +77,10 @@ class BornHuangResult:
     n_steps: int
     snapshots: tuple[BornHuangSnapshot, ...] = ()
     electronic_orbitals: ElectronicOrbitals | None = None
+    state_labels: tuple[str, ...] = H2PlusSigmaChannels.state_labels
+    lambda_values: tuple[int, ...] = (0, 0)
+    radial_kinetic: str = "uncoupled"
+    rotational: bool = False
 
     def save(self, path):
         """Save observables, snapshots, and optional orbitals without pickle."""
@@ -102,10 +108,13 @@ class BornHuangResult:
     def from_npz(cls, path):
         """Load a saved trajectory, including snapshots and orbitals when present."""
         with np.load(path, allow_pickle=False) as archive:
+            channel_keys = {"state_labels", "lambda_values"}
             required = {
                 field.name
                 for field in fields(cls)
-                if field.name not in {"snapshots", "electronic_orbitals"}
+                if field.name not in {
+                    "snapshots", "electronic_orbitals", "radial_kinetic", "rotational",
+                } | channel_keys
             }
             snapshot_keys = {"snapshot_times", "snapshot_nuclear_states"}
             orbital_keys = {
@@ -115,7 +124,7 @@ class BornHuangResult:
                 "orbital_basis_text",
             }
             present = set(archive.files)
-            for optional in (snapshot_keys, orbital_keys):
+            for optional in (snapshot_keys, orbital_keys, channel_keys):
                 if optional & present:
                     required |= optional
             missing = required - present
@@ -127,6 +136,36 @@ class BornHuangResult:
             payload = {key: archive[key] for key in required}
             payload["time_step"] = float(payload["time_step"].item())
             payload["n_steps"] = int(payload["n_steps"].item())
+            if "radial_kinetic" in present:
+                mode = archive["radial_kinetic"]
+                if mode.shape != () or mode.item() not in ("uncoupled", "dboc", "coupled"):
+                    raise ValueError("Born–Huang archive has an invalid radial kinetic mode.")
+                payload["radial_kinetic"] = mode.item()
+            if "rotational" in present:
+                rotational = archive["rotational"]
+                if rotational.shape != () or rotational.dtype.kind != "b":
+                    raise ValueError("Born–Huang archive has an invalid rotational option.")
+                payload["rotational"] = rotational.item()
+            channel_metadata = {}
+            if channel_keys <= present:
+                labels = payload["state_labels"]
+                projection = payload["lambda_values"]
+                populations = payload["electronic_populations"]
+                if (
+                    labels.ndim != 1
+                    or labels.dtype.kind != "U"
+                    or populations.ndim != 2
+                    or len(labels) != populations.shape[1]
+                    or projection.shape != labels.shape
+                    or projection.dtype.kind not in "iu"
+                    or not np.all(np.isin(projection, (0, 1, 2)))
+                ):
+                    raise ValueError("Born–Huang archive has invalid channel metadata.")
+                channel_metadata.update(
+                    state_labels=tuple(labels.tolist()),
+                    lambda_values=tuple(projection.tolist()),
+                )
+                payload.update(channel_metadata)
             if snapshot_keys <= present:
                 times = payload.pop("snapshot_times")
                 states = payload.pop("snapshot_nuclear_states")
@@ -135,7 +174,8 @@ class BornHuangResult:
                     raise ValueError("Born–Huang archive has invalid snapshot shapes.")
                 payload["snapshots"] = tuple(
                     BornHuangSnapshot(
-                        float(time), state, grid, j, payload["electronic_channel"]
+                        float(time), state, grid, j, payload["electronic_channel"],
+                        **channel_metadata,
                     )
                     for time, state in zip(times, states)
                 )

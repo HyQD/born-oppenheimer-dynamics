@@ -261,3 +261,30 @@ and radial-quadrature contributions to the retained norm. On these fixed
 meshes, the NBO energy decreases from $\ell_{\max}=6$ through 10 and 14, while
 the fidelity to the fixed Born–Huang reference decreases slightly at each
 increase. The energy and the overlap measure different properties of the state.
+
+### Radial kinetic corrections
+
+The coupled radial calculation can occupy multiple gerade Sigma channels
+at $J=0$. The projection onto the NBO basis uses a coherent sum over those
+channels at each radius. If $f_{\ell,n}$ is the electronic angular projection
+for channel $n$, the reduced coefficient is
+
+$$B_{\ell,\ell,0,0}(r,R)=(-1)^\ell r\sum_n u_{n0}(R) f_{\ell,n}(r;R).$$
+
+The table uses the same aug-cc-pV5Z basis, 41-node nuclear grid, and
+nuclear mass as the benchmark above. The reference for each fidelity is
+the coupled NBO state at $\ell_{\max}=14$.
+
+| Radial kinetic mode | Ground-state energy ($E_h$) | $\langle R\rangle$ (bohr) | Fidelity $F$ |
+| --- | ---: | ---: | ---: |
+| Uncoupled | -0.597547055063 | 2.060722012 | 0.985378747 |
+| Radial DBOC | -0.597495144876 | 2.060613237 | 0.985145384 |
+| Full radial, 20 $\Sigma_g$ channels | -0.597495682180 | 2.060605534 | 0.985134546 |
+
+The DBOC raises the shared-grid energy by $51.910\,\mu E_h$. The
+off-diagonal couplings lower the DBOC-only energy by $0.537\,\mu E_h$.
+Refining the Born–Huang calculation to 27 points per element gives a
+DBOC shift of $55.798\,\mu E_h$ and a full radial shift of
+$55.305\,\mu E_h$ relative to the uncoupled calculation at that resolution.
+Both shifts change by about $0.009\,\mu E_h$ from 23 to 27 points per element.
+[Radial kinetic options](born_huang.md#radial-kinetic-couplings)

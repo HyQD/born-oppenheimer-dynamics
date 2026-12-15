@@ -1,4 +1,4 @@
-"""Compare explicit H2+ Born–Huang channels with the matching effective rotor."""
+"""Compare two H2+ Born–Huang channels with full-SOS vibrational rotors."""
 
 import argparse
 from pathlib import Path
@@ -10,14 +10,18 @@ from scipy.constants import physical_constants
 from born_oppenheimer_dynamics import (
     BornHuangDiatomic,
     VibrationalRotorDiatomic,
+    compute_h2plus_gto,
     compute_h2plus_gto_sigma_channels,
 )
 
 
 AU_TO_FS = physical_constants["atomic unit of time"][0] * 1e15
+ROTOR_LABELS = {"static": "Static full-SOS rotor", "dynamic": "Dynamic full-SOS rotor"}
 
 
-def plot_alignment_comparison(explicit, effective, pulse_end, path, *, peak_field):
+def plot_alignment_comparison(
+    explicit, effective, pulse_end, path, *, peak_field, rotor_label="Matched vib-rotor"
+):
     """Save the alignment curves and signed difference on a common time axis."""
     from matplotlib import pyplot as plt
 
@@ -33,7 +37,7 @@ def plot_alignment_comparison(explicit, effective, pulse_end, path, *, peak_fiel
     )
     figure.suptitle(rf"$\mathrm{{H}}_2^+$ alignment at 800 nm ($E_0={peak_field:g}$ a.u.)")
     alignment.plot(time_fs, explicit_alignment, lw=2.2, label="Two-channel Born–Huang")
-    alignment.plot(time_fs, effective_alignment, "--", lw=1.4, label="Matched vib-rotor")
+    alignment.plot(time_fs, effective_alignment, "--", lw=1.4, label=rotor_label)
     alignment.set_ylabel(r"$\langle\cos^2\theta\rangle$")
     alignment.ticklabel_format(axis="y", style="plain", useOffset=False)
     residual.axhline(0, color="0.55", lw=0.9)
@@ -55,6 +59,38 @@ def plot_alignment_comparison(explicit, effective, pulse_end, path, *, peak_fiel
     plt.close(figure)
 
 
+def run_full_sos_rotors(
+    *, basis, radial_grid, omega, response, grid_options, j_max,
+    propagation_options, snapshot_times, output_dir, sample_dressing=False, progress=False,
+):
+    """Compute full finite-basis response tensors and propagate selected rotor references."""
+    frequencies = {}
+    if response in ("static", "both"):
+        frequencies["static"] = 0.0
+    if response in ("dynamic", "both"):
+        frequencies["dynamic"] = omega
+    data = compute_h2plus_gto(
+        basis=basis,
+        radial_grid=radial_grid,
+        frequencies=tuple(frequencies.values()),
+        include_transitions=sample_dressing,
+        progress=progress,
+    )
+    data.save(output_dir / "full_sos_electronic_data.npz")
+    results = {}
+    for mode, frequency in frequencies.items():
+        result = VibrationalRotorDiatomic(
+            ("H-1", "H-1"),
+            data.to_diatomic_surfaces(frequency=frequency),
+            **grid_options,
+            l_max=j_max,
+            **propagation_options,
+        ).run(sample_dressing=sample_dressing, snapshot_times=snapshot_times, progress=progress)
+        result.save(output_dir / f"effective_rotor_{mode}.npz")
+        results[mode] = result
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -71,13 +107,17 @@ def main():
         "--field-free-fs", type=float,
         help="Override the field-free duration (600 fs or three pulse durations).",
     )
+    parser.add_argument(
+        "--rotor-response", choices=("static", "dynamic", "both"), default="both",
+        help="Full-SOS rotor references to calculate (default: both).",
+    )
     args = parser.parse_args()
     if args.field_free_fs is not None and (
         not np.isfinite(args.field_free_fs) or args.field_free_fs < 0
     ):
         parser.error("--field-free-fs must be finite and nonnegative.")
     suffix = "_alignment" if args.alignment_pulse else ""
-    output_dir = args.output_dir or Path("workspace") / f"h2plus_born_huang{suffix}"
+    output_dir = args.output_dir or Path("workspace") / f"h2plus_born_huang_full_sos{suffix}"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Keep the radial box below the 800 nm crossing for the effective comparison.
@@ -120,30 +160,33 @@ def main():
     ).run(snapshot_times=snapshot_times)
     explicit.save(output_dir / "explicit_channels.npz")
 
-    # Use the polarizability from the same g-u transition and the same radial
-    # grid and pulse for the adiabatically eliminated model.
-    effective = VibrationalRotorDiatomic(
-        ("H-1", "H-1"),
-        data.to_vibrational_rotor_surfaces(frequency=omega),
-        **grid_options,
-        l_max=j_max,
-        **propagation_options,
-    ).run(sample_dressing=True, snapshot_times=snapshot_times)
-    effective.save(output_dir / "effective_rotor.npz")
-    plot_alignment_comparison(
-        explicit, effective, pulse_end, output_dir / "alignment_comparison.png",
-        peak_field=pulse.E0,
+    reference_results = run_full_sos_rotors(
+        basis=args.basis,
+        radial_grid=grid.r[1:],
+        omega=omega,
+        response=args.rotor_response,
+        grid_options=grid_options,
+        j_max=j_max,
+        propagation_options=propagation_options,
+        snapshot_times=snapshot_times,
+        output_dir=output_dir,
+        sample_dressing=True,
     )
 
     excited = explicit.electronic_populations[:, 1]
-    difference = (
-        explicit.expectation_cos_theta_squared - effective.expectation_cos_theta_squared
-    )
     print(f"Peak 2p sigma_u population: {np.max(excited):.6e}")
     pulse_end_state = explicit.snapshots[2].nuclear_state[explicit.electronic_channel == 1]
     pulse_end_population = np.sum(np.abs(pulse_end_state) ** 2 * explicit.radial_weights)
     print(f"2p sigma_u population at pulse end: {pulse_end_population:.6e}")
-    print(f"Maximum absolute alignment difference: {np.max(np.abs(difference)):.6e}")
+    for mode, effective in reference_results.items():
+        plot_alignment_comparison(
+            explicit, effective, pulse_end, output_dir / f"alignment_comparison_{mode}.png",
+            peak_field=pulse.E0, rotor_label=ROTOR_LABELS[mode],
+        )
+        difference = (
+            explicit.expectation_cos_theta_squared - effective.expectation_cos_theta_squared
+        )
+        print(f"Maximum absolute alignment difference ({mode}): {np.max(np.abs(difference)):.6e}")
     print(f"Saved results to {output_dir}")
 
 
