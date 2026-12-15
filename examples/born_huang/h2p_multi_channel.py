@@ -11,7 +11,7 @@ from scipy.constants import physical_constants
 from born_oppenheimer_dynamics import BornHuangDiatomic
 from born_oppenheimer_dynamics.electronic_structure import compute_h2plus_gto_channels
 
-from born_huang_h2plus import ROTOR_LABELS, run_full_sos_rotors
+from h2p import ROTOR_LABELS, run_full_sos_rotors
 
 
 AU_TO_FS = physical_constants["atomic unit of time"][0] * 1e15

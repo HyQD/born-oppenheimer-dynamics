@@ -11,6 +11,16 @@ from .._diatomic_grid import _integer
 
 
 @dataclass(frozen=True)
+class BornHuangAngularLayout:
+    """Electronic and rotational labels for the allowed angular rows."""
+
+    j: np.ndarray
+    electronic_channel: np.ndarray
+    lambda_values: np.ndarray
+    inversion_parity: np.ndarray
+
+
+@dataclass(frozen=True)
 class BornHuangAngularBasis:
     """Electronic-rotational row labels and sparse angular operators."""
 
@@ -53,15 +63,20 @@ def angular_values(j, lambda_values, theta):
     ).real
 
 
-def build_angular_basis(j_max, lambda_values, inversion_parity):
-    r"""Build the M=0, exchange-even angular basis for Sigma, Pi, and Delta.
+def build_angular_layout(j_values, lambda_values, inversion_parity):
+    r"""Select the M=0, exchange-even angular rows at the requested J values.
 
     The expansion keeps ``J >= Lambda`` with electronic inversion parity
     equal to ``(-1)**J``. Rows are ordered first by J and then by electronic
-    channel. The returned dipole matrices encode the body components of a
-    lab-z field, ``-sin(theta)`` along x and ``cos(theta)`` along z.
+    channel.
     """
-    j_max = _integer(j_max, "j_max")
+    total_j = np.asarray(j_values)
+    if (
+        total_j.ndim != 1 or not total_j.size or total_j.dtype.kind not in "iu"
+        or np.any(total_j < 0)
+    ):
+        raise ValueError("j_values must be a nonempty sequence of non-negative integers.")
+    total_j = np.unique(total_j.astype(int))
     lambdas = np.asarray(lambda_values)
     parity = np.asarray(inversion_parity)
     if (
@@ -77,14 +92,24 @@ def build_angular_basis(j_max, lambda_values, inversion_parity):
         or np.any((parity != -1) & (parity != 1))
     ):
         raise ValueError("inversion_parity must contain one +1 or -1 per channel.")
-    total_j = np.arange(j_max + 1)
     allowed = (total_j[:, None] >= lambdas) & ((-1)**total_j[:, None] == parity)
-    j, electronic_channel = np.nonzero(allowed)
-    if not len(j):
-        raise ValueError("No rotational rows are allowed at the requested j_max.")
-    row_lambda = lambdas[electronic_channel].astype(int, copy=False)
-    row_parity = parity[electronic_channel]
+    rows, electronic_channel = np.nonzero(allowed)
+    if not len(rows):
+        raise ValueError("No rotational rows are allowed at the requested J values.")
+    return BornHuangAngularLayout(
+        j=total_j[rows],
+        electronic_channel=electronic_channel,
+        lambda_values=lambdas[electronic_channel].astype(int, copy=False),
+        inversion_parity=parity[electronic_channel],
+    )
 
+
+def build_angular_operators(layout):
+    """Project lab-z dipole and alignment operators onto the selected rows."""
+    j = layout.j
+    electronic_channel = layout.electronic_channel
+    row_lambda = layout.lambda_values
+    row_parity = layout.inversion_parity
     delta_j = np.abs(j[:, None] - j)
     delta_lambda = np.abs(row_lambda[:, None] - row_lambda)
     dipole_allowed = (delta_j == 1) & (row_parity[:, None] != row_parity)
@@ -136,3 +161,32 @@ def build_angular_basis(j_max, lambda_values, inversion_parity):
             2, (2 / 3) * np.sqrt(4 * np.pi / 5), alignment_allowed, diagonal=1 / 3
         ),
     )
+
+
+def build_angular_basis(j_max, lambda_values, inversion_parity):
+    """Build the angular rows and operators for all J through j_max."""
+    j_max = _integer(j_max, "j_max")
+    layout = build_angular_layout(
+        np.arange(j_max + 1), lambda_values, inversion_parity,
+    )
+    return build_angular_operators(layout)
+
+
+def build_lab_z_dipole(angular, dipole_matrix):
+    """Assemble the lab-z dipole, which couples angular rows at each radius."""
+    radial_size = len(dipole_matrix)
+    radial_indices = np.arange(radial_size)
+    size = len(angular.j) * radial_size
+    operator = csr_matrix((size, size), dtype=float)
+    for axis, matrix in ((0, angular.dipole_x), (2, angular.dipole_z)):
+        entries = matrix.tocoo()
+        target = angular.electronic_channel[entries.row]
+        source = angular.electronic_channel[entries.col]
+        dipoles = dipole_matrix[:, target, source, axis].T
+        values = entries.data[:, None] * dipoles
+        rows = entries.row[:, None] * radial_size + radial_indices
+        columns = entries.col[:, None] * radial_size + radial_indices
+        operator += csr_matrix(
+            (values.ravel(), (rows.ravel(), columns.ravel())), shape=(size, size)
+        )
+    return operator
