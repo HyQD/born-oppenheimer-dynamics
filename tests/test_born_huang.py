@@ -13,6 +13,8 @@ from born_oppenheimer_dynamics import (
     VibrationalRotorDiatomic,
     compute_h2plus_gto_channels,
 )
+from born_oppenheimer_dynamics.born_huang import angular
+from born_oppenheimer_dynamics.born_huang._field_free import build_field_free_hamiltonian
 
 
 @pytest.fixture
@@ -398,6 +400,39 @@ def test_non_adiabatic_includes_radial_and_rotational_couplings(tmp_path):
     result.save(archive)
     restored = BornHuangResult.from_npz(archive)
     assert restored.dboc is False and restored.non_adiabatic is True
+
+
+@pytest.mark.parametrize("non_adiabatic", (False, True))
+def test_field_free_assembly_selects_j_without_angular_operators(monkeypatch, non_adiabatic):
+    grid_options = dict(nodes=(0, 1, 4), n_points=(5, 7))
+    grid = BornHuangDiatomic.make_radial_grid(**grid_options)
+    channels = compute_h2plus_gto_channels(
+        basis="cc-pVDZ", radial_grid=grid.r[1:], n_sigma_g=2,
+        n_pi_g=1, include_orbitals=True,
+    )
+    options = dict(**grid_options, dboc=True, non_adiabatic=non_adiabatic)
+    calculation = BornHuangDiatomic(
+        channels, **options, j_max=2, final_time=0.1, time_step=0.1,
+    )
+
+    def fail_on_angular_projection(*args, **kwargs):
+        pytest.fail("Field-free assembly requested an angular operator projection.")
+
+    monkeypatch.setattr(angular, "get_y_value", fail_on_angular_projection)
+    selected = build_field_free_hamiltonian(channels, [2], **options)
+    rows = calculation.j == 2
+    np.testing.assert_array_equal(selected.angular.j, calculation.j[rows])
+    np.testing.assert_array_equal(
+        selected.angular.electronic_channel, calculation.electronic_channel[rows],
+    )
+    if non_adiabatic:
+        indices = np.flatnonzero(np.repeat(rows, calculation.r.size))
+        expected = calculation.field_free_matrix[indices, :][:, indices].toarray()
+        actual = selected.operator.toarray()
+    else:
+        expected = calculation.field_free_blocks[rows]
+        actual = selected.operator
+    np.testing.assert_array_equal(actual, expected)
 
 
 def test_legacy_radial_dboc_archive_preserves_partial_correction(channels, tmp_path):

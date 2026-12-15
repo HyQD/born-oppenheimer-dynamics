@@ -13,7 +13,7 @@ The nuclear amplitude on each electronic channel is
 
 $$\chi_n(R,\Omega,t)=\frac{1}{R}\sum_J u_{nJ}(R,t)Y_{J0}(\Omega),\qquad n\in\{g,u\}.$$
 
-The initial state is the $v=0,J=0$ state on the $g$ curve. In its nuclear
+The default initial state is the $v=0,J=0$ state on the $g$ curve. In its nuclear
 exchange symmetry sector, the $g$ channel uses even $J$ and the $u$ channel
 uses odd $J$. The angular factor $\cos\theta$ couples $J$ to $J\pm1$ between
 the channels. Here $\theta$ is the angle between the molecular axis and the
@@ -44,7 +44,7 @@ the repository root.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/born_huang_h2plus.py
+  python examples/born_huang/h2p.py
 ```
 
 The example saves its results under `workspace/h2plus_born_huang_full_sos/`
@@ -61,7 +61,7 @@ $J$. Use `result.j` and `result.electronic_channel` to identify the rows. The
 electronic channel index is `0` for $g$ and `1` for $u$.
 `snapshot.born_huang_channels(theta)` evaluates the physical amplitudes
 $\chi_n$ on the supplied angles, with shape `(2, n_R, n_theta)`. See the
-[runnable example](../examples/born_huang/born_huang_h2plus.py) for the calculation setup.
+[runnable example](../examples/born_huang/h2p.py) for the calculation setup.
 
 ## Comparison with the effective vibrational rotor
 
@@ -173,7 +173,7 @@ This centrifugal term is present in every mode. The
 [kinetic options](#kinetic-options) add transverse electronic angular
 momentum and Coriolis terms.
 
-Run the [multichannel example](../examples/born_huang/born_huang_h2plus_multi_channel.py)
+Run the [multichannel example](../examples/born_huang/h2p_multi_channel.py)
 to use the standard 800 nm alignment pulse and a 4-bohr aug-cc-pV5Z setup. The
 snapshot and propagation archives preserve the channel order in `state_labels`
 and `lambda_values`. Use `electronic_channel` and `j` to identify the electronic
@@ -181,7 +181,7 @@ and rotational label of each saved nuclear row.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/born_huang_h2plus_multi_channel.py \
+  python examples/born_huang/h2p_multi_channel.py \
   --n-sigma-g 2 --n-sigma-u 2 --n-pi-g 1 --n-pi-u 1
 ```
 
@@ -190,7 +190,7 @@ with the largest common counts across the electronic radial grid.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/born_huang_h2plus_multi_channel.py \
+  python examples/born_huang/h2p_multi_channel.py \
   --n-sigma-g all --n-sigma-u all --n-pi-g all --n-pi-u all \
   --n-delta-g all --n-delta-u all \
   --output-dir workspace/h2plus_born_huang_all_channels
@@ -285,7 +285,7 @@ retained electronic channels. Either flag requires electronic data computed
 with `include_orbitals=True` at every interior FEM-DVR node. Include the
 outer endpoint in the electronic grid to meet the surface coverage check.
 
-The initial state is the lowest field-free $J=0$ eigenstate of the selected
+The default initial state is the lowest field-free $J=0$ eigenstate of the selected
 model. The off-diagonal terms can mix several $\Sigma_g$ channels in this
 state. Crank–Nicolson uses a sparse LU factorization for the coupled
 calculation. An optional complex absorber enters the propagator after
@@ -293,7 +293,7 @@ initial-state preparation. New results and their archives record the
 `dboc` and `non_adiabatic` flags.
 
 Pass `--dboc`, `--non-adiabatic`, or both in the
-[multichannel example](../examples/born_huang/born_huang_h2plus_multi_channel.py).
+[multichannel example](../examples/born_huang/h2p_multi_channel.py).
 The example retains the required electronic orbitals automatically.
 See the [Hamiltonian derivation](born_huang_hamiltonian.md) for the full
 operator.
@@ -385,9 +385,108 @@ distribution. The GTO orbitals use the clamped-nuclei electronic mass.
 The NBO benchmark uses the electronic Jacobi reduced mass, and its
 radial-only comparisons also use different kinetic operators.
 
+## Lowest field-free levels at fixed J
+
+`born_huang.stationary_states.compute_stationary_states` computes the lowest
+`n_states` field-free eigenpairs at each value in `j_values`. It takes the
+same radial grid, reduced-mass, and kinetic options as `BornHuangDiatomic`.
+The [level example](../examples/born_huang/h2p_levels.py) uses
+the same aug-cc-pV5Z electronic data to compare the uncorrected Hamiltonian,
+DBOC alone, and DBOC with nonadiabatic couplings.
+
+```sh
+PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/born_huang/h2p_levels.py
+```
+
+Set `j_values` and `n_states` at the top of the script. The example prints
+energies in Hartree and uses $\nu$ for the zero-based energy rank within
+each $J$. Each column orders the states independently, so a change in
+corrections can change the ordering of states.
+`BornHuangStateLabel(j=2, level=1)` selects the second-lowest
+state in the $J=2$ block. This zero-based energy rank can be identified with
+the vibrational level $v$ for an isolated single-channel ladder. Levels from
+several electronic channels can interleave or mix. The exchange-even basis
+retains gerade channels for even $J$, ungerade channels for odd $J$, and
+only channels whose projection satisfies $J\geq\Lambda$.
+
+The FEM-DVR calculation imposes zero reduced amplitude at the two radial
+boundaries. Localized bound levels converge as the radial grid is refined
+and the box extends beyond their tails. An open dissociation channel gives
+a discrete set of continuum levels in the finite box whose energies and
+spacing vary with the outer boundary. Check convergence with radial grid
+resolution and box size, as well as with the retained electronic channels
+and GTO basis. Extend the electronic data to cover any larger box.
+
+### Reduced amplitudes and normalization
+
+For a selected state, `state.nuclear_state` holds the unweighted reduced
+amplitudes $u_{cJ}(R_k)$. Its rows follow `state.electronic_channel` and
+`state.channel_labels`, and its columns follow `state.basis.radial_grid`.
+With the FEM-DVR weights $w_k$ in `state.basis.radial_weights`, the norm is
+
+$$\sum_{c,k} w_k\,\lvert u_{cJ}(R_k)\rvert^2=1.$$
+
+The internal quadrature-weighted DVR coefficients are
+$\sqrt{w_k}\,u_{cJ}(R_k)$. Stationary states and propagation snapshots use
+the same unweighted reduced convention. The physical nuclear wavefunction
+includes a factor of $1/R$ in addition to the angular expansion.
+
+### Preparing propagation from a selected level
+
+Use a `BornHuangStateLabel` to solve for an eigenstate of the propagation
+Hamiltonian, or pass a state computed on the same radial grid and in the
+same electronic basis to reuse its amplitudes. Here `channels` is the
+electronic data for the grid defined by `grid_options` in the level example.
+
+```python
+from born_oppenheimer_dynamics import BornHuangDiatomic
+from born_oppenheimer_dynamics.born_huang.stationary_states import (
+    BornHuangStateLabel,
+    compute_stationary_states,
+)
+
+label = BornHuangStateLabel(j=2, level=1)
+kinetic = dict(dboc=True, non_adiabatic=True)
+states = compute_stationary_states(
+    channels, j_values=(0, 2, 4), n_states=5, **grid_options, **kinetic,
+)
+calculation = BornHuangDiatomic(
+    channels, **grid_options, **kinetic, j_max=6,
+    initial_state=states[label], time_step=0.125, final_time=1.0,
+)
+```
+
+Pass `initial_state=label` to select the same state by solving its $J$ block
+directly. Omit `initial_state`, or pass `"groundstate"` or `None`, for the
+lowest $J=0$ eigenstate. In a precomputed-state run, `j_max` can exceed the
+state's $J$. The radial nodes, quadrature weights, and electronic channel
+identities must match. If either calculation stores orbitals, both must
+supply matching coefficients and phases at the active radial nodes. With
+tabulated channel data alone, dynamics checks the electronic energies and
+signed dipoles on the grid.
+
+A custom real or complex array can also supply the unweighted reduced
+amplitudes. It has shape `(n_angular_rows, n_radial_nodes)`, with rows in
+the calculation's `(j, electronic_channel)` order and columns on the active
+radial grid. Dynamics multiplies supplied amplitudes by the square roots
+of the quadrature weights and normalizes the state. Both arrays and
+precomputed states skip the eigensolve. In both cases, `initial_energy` is
+the field-free energy expectation of the normalized state for the selected
+dynamics settings.
+
+The [excited-state example](../examples/born_huang/h2p_excited_state.py)
+starts short field-free trajectories from the label and its precomputed
+counterpart on the same grid.
+
+```sh
+PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/born_huang/h2p_excited_state.py
+```
+
 ## Electron and proton density movie
 
-The [two-channel density example](../examples/born_huang/born_huang_h2plus_density_movie.py)
+The [two-channel density example](../examples/born_huang/h2p_density_movie.py)
 uses the 800 nm alignment pulse with aug-cc-pV5Z, a 4-bohr radial box, and
 $J_\max=20$.
 It saves evenly spaced wavefunction snapshots through the pulse and the
@@ -398,7 +497,7 @@ orthogonal electronic states and counts both protons.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/born_huang_h2plus_density_movie.py
+  python examples/born_huang/h2p_density_movie.py
 ```
 
 The example saves `born_huang_snapshots.npz`, `density_frames.npz`, and a MOV
@@ -417,14 +516,14 @@ saved calculation.
 
 ## Atabek-code benchmark
 
-[`compare_born_huang_h2plus_atabek.py`](../examples/born_huang/compare_born_huang_h2plus_atabek.py)
+[`compare_h2p_atabek.py`](../examples/born_huang/compare_h2p_atabek.py)
 compares `BornHuangDiatomic` with the saved output of the legacy
 `bo_model_atabek.py` calculation. Supply the aug-cc-pV5Z potential and dipole
 archive (`R`, `E_R`, `d_R`) and the matching legacy result archive.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/compare_born_huang_h2plus_atabek.py \
+  python examples/born_huang/compare_h2p_atabek.py \
   /path/to/legacy_surfaces.npz /path/to/legacy_atabek_results.npz \
   --output born_huang_atabek_control.npz
 ```
