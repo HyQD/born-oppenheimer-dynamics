@@ -1,5 +1,7 @@
 """Compute the lowest field-free H2+ Born–Huang levels for selected J values."""
 
+import numpy as np
+
 from born_oppenheimer_dynamics import BornHuangDiatomic, compute_h2plus_gto_channels
 from born_oppenheimer_dynamics.born_huang.stationary_states import (
     BornHuangStateLabel,
@@ -50,3 +52,19 @@ for j in j_values:
             f"{states[label].energy:22.12f}" for states in spectra.values()
         )
         print(f"{j:4d} {level:6d} {energies}")
+
+if 0 in j_values:
+    ground_label = BornHuangStateLabel(j=0, level=0)
+    ground_states = [states[ground_label] for states in spectra.values()]
+    channel_populations = np.column_stack([
+        (np.abs(state.nuclear_state) ** 2) @ state.basis.radial_weights
+        for state in ground_states
+    ])
+
+    print("\nGround-state electronic channel populations (J=0, ν=0)")
+    print(f"{'Channel':<16} {headings}")
+    for channel, population in zip(
+        ground_states[0].channel_labels, channel_populations, strict=True
+    ):
+        values = " ".join(f"{value:22.10e}" for value in population)
+        print(f"{channel:<16} {values}")
