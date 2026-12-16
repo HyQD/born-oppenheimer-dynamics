@@ -1,5 +1,6 @@
-"""Align the isotropic H2+ ground state with an 800 nm pulse."""
+"""Align H2+ with an 800 nm pulse and animate the resulting densities."""
 
+import warnings
 from pathlib import Path
 
 from electromagnetic_fields.dipole_fields import TrigonometricGaussianLaser
@@ -10,6 +11,40 @@ from scipy.constants import physical_constants
 
 from born_oppenheimer_dynamics import BornHuangDiatomic, compute_h2plus_gto_channels
 from born_oppenheimer_dynamics.born_huang.stationary_states import BornHuangStateLabel
+from born_oppenheimer_dynamics.density_movie import available_movie_formats, density_movie
+
+
+def ask_yes_no(question, *, default=False):
+    choices = "Y/n" if default else "y/N"
+    while True:
+        try:
+            answer = input(f"{question} [{choices}] ").strip().lower()
+        except EOFError:
+            return default
+        if not answer:
+            return default
+        if answer in ("y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("Enter yes or no.")
+
+
+def ask_movie_format():
+    if "mov" not in available_movie_formats():
+        print("MOV needs FFmpeg. The example will save the movie as a GIF.")
+        return "gif"
+    while True:
+        try:
+            answer = input("Movie format (mov/gif) [mov] ").strip().lower()
+        except EOFError:
+            return "mov"
+        answer = answer.removeprefix(".")
+        if not answer:
+            return "mov"
+        if answer in ("mov", "gif"):
+            return answer
+        print("Enter mov or gif.")
 
 
 basis = "aug-cc-pV5Z"
@@ -21,10 +56,18 @@ nuclear_reduced_mass = reduced_mass(
     ("H-1", "H-1"), units="electron_mass", mass_kind="nuclear"
 )
 cap = ManolopoulosCAP(r0=8.0, particle_mass=nuclear_reduced_mass)
-dboc = False
-non_adiabatic = False
 initial_state = BornHuangStateLabel(j=0, level=0)
-output_dir = Path("workspace/h2p_alignment")
+output_dir = Path("examples_output/h2p_alignment")
+steps_per_frame = 116  # About four frames per optical cycle at dt=0.25 a.u.
+
+if not output_dir.exists():
+    warnings.warn(f"The output directory {output_dir.resolve()} will be created.")
+
+make_movie = ask_yes_no("Make a movie of the electron and proton densities?", default=True)
+movie_format = ask_movie_format() if make_movie else None
+dboc = ask_yes_no("Include DBOC?")
+non_adiabatic = ask_yes_no("Include nonadiabatic corrections?")
+output_dir.mkdir(parents=True, exist_ok=True)
 
 pulse = TrigonometricGaussianLaser(
     E0=0.058,
@@ -39,10 +82,10 @@ grid = BornHuangDiatomic.make_radial_grid(**grid_options)
 channels = compute_h2plus_gto_channels(
     basis=basis,
     radial_grid=grid.r[1:],
-    n_sigma_g=4,
-    n_sigma_u=4,
-    n_pi_g=4,
-    n_pi_u=4,
+    n_sigma_g=8,
+    n_sigma_u=8,
+    n_pi_g=8,
+    n_pi_u=8,
     n_delta_g=0,
     n_delta_u=0,
     include_orbitals=True,  # Store the orbitals needed by either kinetic correction.
@@ -50,7 +93,7 @@ channels = compute_h2plus_gto_channels(
 calculation = BornHuangDiatomic(
     channels,
     **grid_options,
-    j_max=6,
+    j_max=12,
     initial_state=initial_state,
     fields=pulse,
     cap=cap,
@@ -62,23 +105,18 @@ calculation = BornHuangDiatomic(
     sample_interval=1,
 )
 
-requested_snapshot_times = (
-    calculation.initial_time,
-    pulse.tc,
-    pulse.t_end,
-    calculation.final_time,
-)
-# Convert the requested times to the nearest steps on the propagation grid.
-snapshot_steps = tuple(
-    round((time - calculation.initial_time) / calculation.time_step)
-    for time in requested_snapshot_times
-)
+if make_movie:
+    snapshot_steps = (*range(0, calculation.n_steps, steps_per_frame), calculation.n_steps)
+else:
+    snapshot_steps = tuple(
+        round((time - calculation.initial_time) / calculation.time_step)
+        for time in (calculation.initial_time, pulse.tc, pulse.t_end, calculation.final_time)
+    )
 snapshot_times = tuple(
     calculation.initial_time + step * calculation.time_step for step in snapshot_steps
 )
 result = calculation.run(snapshot_times=snapshot_times, progress=True)
 
-output_dir.mkdir(parents=True, exist_ok=True)
 result.save(output_dir / "trajectory.npz")
 
 au_to_fs = physical_constants["atomic unit of time"][0] * 1e15
@@ -93,8 +131,14 @@ plt.close(fig)
 print(f"Initial alignment {result.expectation_cos_theta_squared[0]:.12f}")
 print(f"Peak alignment {result.expectation_cos_theta_squared.max():.12f}")
 print(f"Final norm {result.norms[-1]:.12f}")
-saved_times_fs = ", ".join(
-    f"{snapshot.time * au_to_fs:.3f}" for snapshot in result.snapshots
-)
-print(f"Wavefunction snapshot times (fs) {saved_times_fs}")
-print(f"Saved the alignment plot and trajectory to {output_dir}")
+print(f"Saved {len(result.snapshots)} snapshots and the alignment plot to {output_dir}")
+
+if make_movie:
+    movie_path = density_movie(
+        result,
+        output_dir / f"density.{movie_format}",
+        grid=calculation.grid,
+        pulse_end=pulse.t_end,
+        frames_path=output_dir / "density_frames.npz",
+    )
+    print(f"Saved the density movie to {movie_path}")
