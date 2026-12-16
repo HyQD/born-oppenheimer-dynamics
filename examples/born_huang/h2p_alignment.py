@@ -1,4 +1,16 @@
-"""Align H2+ with an 800 nm pulse and animate the resulting densities."""
+"""Simulate H2+ alignment by an 800 nm pulse with the Born–Huang model.
+
+Start in the isotropic J=0 ground state and propagate the retained Sigma and
+Pi channels through the pulse and the subsequent field-free evolution. The
+electronic data use an aug-cc-pV5Z Gaussian-type orbital basis. The relative
+protonic coordinate uses a 12-bohr Gauss–Legendre–Lobatto FEM-DVR radial grid
+and spherical harmonics, with a Manolopoulos absorber starting at 8 bohr.
+
+Choose DBOC and nonadiabatic corrections independently at startup. The
+example saves the alignment plot and wavefunction trajectory under
+``examples_output/h2p_alignment/``. The optional MOV or GIF shows the
+laboratory-frame electron and two-proton densities from the same snapshots.
+"""
 
 import warnings
 from pathlib import Path
