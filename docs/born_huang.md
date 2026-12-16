@@ -459,9 +459,8 @@ includes a factor of $1/R$ in addition to the angular expansion.
 
 Use a `BornHuangStateLabel` to solve for an eigenstate of the propagation
 Hamiltonian, or pass a state computed on the same radial grid and in the
-same electronic basis to reuse its amplitudes. Here `channels` is the
-electronic data for the grid defined by `grid_options` in the stationary-state
-example.
+same electronic basis to reuse its amplitudes. Use `channels` and
+`grid_specs` from the stationary-state example.
 
 ```python
 from born_oppenheimer_dynamics import BornHuangDiatomic
@@ -473,10 +472,10 @@ from born_oppenheimer_dynamics.born_huang.stationary_states import (
 label = BornHuangStateLabel(j=2, level=1)
 kinetic = dict(dboc=True, non_adiabatic=True)
 states = compute_stationary_states(
-    channels, j_values=(0, 2, 4), n_states=5, **grid_options, **kinetic,
+    channels, j_values=(0, 2, 4), n_states=5, **grid_specs, **kinetic,
 )
 calculation = BornHuangDiatomic(
-    channels, **grid_options, **kinetic, j_max=6,
+    channels, **grid_specs, **kinetic, j_max=6,
     initial_state=states[label], time_step=0.125, final_time=1.0,
 )
 ```
@@ -546,7 +545,7 @@ The dipole calculation requires matching ordered electronic channel identities,
 signed dipoles, and electronic phases in the two sets. It uses the same
 lab-$z$ dipole operator and selection rules as propagation.
 
-The `channels` and matching `grid_options` from the stationary-state example
+The `channels` and matching `grid_specs` from the stationary-state example
 can also be used for transitions from the $J=0$ ground state to the three
 lowest $J=1$ levels. Independent electronic channels allow both functions to
 use the same set of levels.
@@ -561,7 +560,7 @@ from born_oppenheimer_dynamics.born_huang.transitions import (
     transition_strengths,
 )
 
-states = compute_stationary_states(channels, j_values=(0, 1), n_states=3, **grid_options)
+states = compute_stationary_states(channels, j_values=(0, 1), n_states=3, **grid_specs)
 initial = states[BornHuangStateLabel(j=0, level=0)]
 final = [states[BornHuangStateLabel(j=1, level=level)] for level in range(3)]
 

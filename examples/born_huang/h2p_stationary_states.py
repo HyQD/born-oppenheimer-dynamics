@@ -1,4 +1,13 @@
-"""Compute the lowest field-free H2+ Born–Huang levels for selected J values."""
+"""Compare field-free H2+ Born–Huang states with three kinetic treatments.
+
+Compute the electronic data in the aug-cc-pV5Z Gaussian-type orbital (GTO)
+basis. Represent the relative protonic coordinate with a Gauss–Legendre–Lobatto
+FEM-DVR radial grid and a spherical-harmonic angular expansion.
+
+Compare the adiabatic, DBOC, and DBOC plus nonadiabatic calculations on the
+same grid. By default, print the five lowest energies for each J from 0
+through 4 and the electronic channel populations of the lowest state at each J.
+"""
 
 import numpy as np
 
@@ -10,26 +19,26 @@ from born_oppenheimer_dynamics.born_huang.stationary_states import (
 
 
 basis = "aug-cc-pV5Z"
-j_values = (0, 2, 4)
+j_values = (0, 1, 2, 3, 4)
 n_states = 5
-grid_options = dict(
+grid_specs = dict(
     nodes=(0, 2, 4, 8, 12),
     n_points=(21, 21, 15, 15),
 )
 kinetic_options = {
-    "Uncorrected": dict(dboc=False, non_adiabatic=False),
-    "DBOC only": dict(dboc=True, non_adiabatic=False),
-    "DBOC + nonadiabatic": dict(dboc=True, non_adiabatic=True),
+    "Adiabatic": dict(dboc=False, non_adiabatic=False),
+    "DBOC": dict(dboc=True, non_adiabatic=False),
+    "DBOC+non-adiabatic": dict(dboc=True, non_adiabatic=True),
 }
 
-grid = BornHuangDiatomic.make_radial_grid(**grid_options)
+grid = BornHuangDiatomic.make_radial_grid(**grid_specs)
 channels = compute_h2plus_gto_channels(
     basis=basis,
     radial_grid=grid.r[1:],
-    n_sigma_g=2,
-    n_sigma_u=2,
-    n_pi_g=1,
-    n_pi_u=1,
+    n_sigma_g=4,
+    n_sigma_u=4,
+    n_pi_g=2,
+    n_pi_u=2,
     include_orbitals=True,
 )
 spectra = {}
@@ -38,7 +47,7 @@ for setting, options in kinetic_options.items():
         channels,
         j_values=j_values,
         n_states=n_states,
-        **grid_options,
+        **grid_specs,
         **options,
     )
 
@@ -53,18 +62,18 @@ for j in j_values:
         )
         print(f"{j:4d} {level:6d} {energies}")
 
-if 0 in j_values:
-    ground_label = BornHuangStateLabel(j=0, level=0)
-    ground_states = [states[ground_label] for states in spectra.values()]
+for j in j_values:
+    label = BornHuangStateLabel(j=j, level=0)
+    lowest_states = [states[label] for states in spectra.values()]
     channel_populations = np.column_stack([
         (np.abs(state.nuclear_state) ** 2) @ state.basis.radial_weights
-        for state in ground_states
+        for state in lowest_states
     ])
 
-    print("\nGround-state electronic channel populations (J=0, ν=0)")
+    print(f"\nLowest-state electronic channel populations (J={j}, ν=0)")
     print(f"{'Channel':<16} {headings}")
     for channel, population in zip(
-        ground_states[0].channel_labels, channel_populations, strict=True
+        lowest_states[0].channel_labels, channel_populations, strict=True
     ):
         values = " ".join(f"{value:22.10e}" for value in population)
         print(f"{channel:<16} {values}")
