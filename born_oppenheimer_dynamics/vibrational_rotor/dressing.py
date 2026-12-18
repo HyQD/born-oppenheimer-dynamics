@@ -137,7 +137,7 @@ class ElectronicDressing:
             + self.resonance_rtol * np.maximum(gaps, self.frequency)
         )
 
-    def _raise_on_resonance(self, transitions):
+    def _raise_on_resonance(self, transitions, *, nodewise=False):
         radii = transitions.internuclear_distance
         gaps = transitions.excitation_energies
         dipoles = transitions.transition_dipoles
@@ -156,6 +156,8 @@ class ElectronicDressing:
         if resonant.size:
             radial_index, state = resonant[0]
             raise_at(radii[radial_index], state)
+        if nodewise:
+            return
 
         # The tabulated gaps and dipoles are interpolated linearly. Check for
         # a dipole-allowed pole in between samples as well as at the nodes.
@@ -181,8 +183,14 @@ class ElectronicDressing:
                 j = row[i]
                 raise_at(radii[j] + fraction[i] * (radii[j + 1] - radii[j]), state[i])
 
-    def prepare(self, radial_grid, fields, electric_field):
-        """Interpolate transition data and return a scalar-time sampler."""
+    def prepare(self, radial_grid, fields, electric_field, *, nodewise=False):
+        """Interpolate transition data and return a scalar-time sampler.
+
+        ``nodewise=True`` restricts the resonance check to the supplied radial
+        nodes for an undamped, fixed-grid diagnostic.
+        """
+        if not isinstance(nodewise, (bool, np.bool_)):
+            raise TypeError("nodewise must be a boolean.")
         tabulated = self.transitions
         sampled = tabulated.on_grid(radial_grid)
         gaps = sampled.excitation_energies.T
@@ -192,10 +200,13 @@ class ElectronicDressing:
                 raise ValueError("complex_envelope requires a real electric field.")
             return lambda time: np.zeros(dipoles.shape, dtype=complex)
 
-        radii = tabulated.internuclear_distance
-        inner = (radii > radial_grid[0]) & (radii < radial_grid[-1])
-        checked_radii = np.union1d(radial_grid, radii[inner])
-        self._raise_on_resonance(tabulated.on_grid(checked_radii))
+        if nodewise:
+            self._raise_on_resonance(sampled, nodewise=True)
+        else:
+            radii = tabulated.internuclear_distance
+            inner = (radii > radial_grid[0]) & (radii < radial_grid[-1])
+            checked_radii = np.union1d(radial_grid, radii[inner])
+            self._raise_on_resonance(tabulated.on_grid(checked_radii))
 
         regular = ~self._singular(gaps)
         if self.frequency == 0:

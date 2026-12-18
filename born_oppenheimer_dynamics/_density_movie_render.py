@@ -1,14 +1,10 @@
-"""Animate saved H2+ density planes and their alignment and field traces."""
+"""Render H2+ density planes and their alignment and electric field traces."""
 
-import argparse
+from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib
 import numpy as np
-
-matplotlib.use("Agg")
-from matplotlib import animation, pyplot as plt
-from matplotlib.colors import Normalize, PowerNorm
 
 
 def _increasing_axis(values, name, minimum_size):
@@ -44,8 +40,31 @@ def _pixel_edges(centers):
     ]
 
 
+def _ffmpeg_settings():
+    from matplotlib import animation
+
+    if animation.writers.is_available("ffmpeg"):
+        return {}
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        return {"animation.ffmpeg_path": get_ffmpeg_exe()}
+    except (ImportError, RuntimeError):
+        return None
+
+
+def available_movie_formats():
+    """Return the density movie formats that can be encoded locally."""
+    return ("mov", "mp4", "gif") if _ffmpeg_settings() is not None else ("gif",)
+
+
 def render_density_movie(input_path, output_path, *, fps=15):
-    """Render an NPZ frame archive to MOV, MP4, or GIF at a fixed playback rate."""
+    """Render density frames from an NPZ archive or mapping to MOV, MP4, or GIF."""
+    from matplotlib import animation, rc_context
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.colors import Normalize, PowerNorm
+    from matplotlib.figure import Figure
+
     if isinstance(fps, bool) or not isinstance(fps, int) or fps < 1:
         raise ValueError("fps must be a positive integer.")
     output_path = Path(output_path)
@@ -54,16 +73,12 @@ def render_density_movie(input_path, output_path, *, fps=15):
     if extension == ".gif":
         writer = animation.PillowWriter(fps=fps)
     elif extension in (".mov", ".mp4"):
-        if not animation.writers.is_available("ffmpeg"):
-            try:
-                from imageio_ffmpeg import get_ffmpeg_exe
-
-                writer_settings["animation.ffmpeg_path"] = get_ffmpeg_exe()
-            except (ImportError, RuntimeError) as error:
-                raise ValueError(
-                    "MOV and MP4 output require FFmpeg on PATH or imageio-ffmpeg. "
-                    "Use .gif for Pillow output."
-                ) from error
+        writer_settings = _ffmpeg_settings()
+        if writer_settings is None:
+            raise ValueError(
+                "MOV and MP4 output require FFmpeg on PATH or imageio-ffmpeg. "
+                "Use .gif for Pillow output."
+            )
         writer = animation.FFMpegWriter(
             fps=fps,
             codec="h264",
@@ -72,7 +87,12 @@ def render_density_movie(input_path, output_path, *, fps=15):
     else:
         raise ValueError("Output path must end in .mov, .mp4, or .gif.")
 
-    with np.load(input_path, allow_pickle=False) as frames:
+    source = (
+        nullcontext(input_path)
+        if isinstance(input_path, Mapping)
+        else np.load(input_path, allow_pickle=False)
+    )
+    with source as frames:
         times = _increasing_axis(frames["times_fs"], "times_fs", 1)
         field_times = _increasing_axis(frames["field_times_fs"], "field_times_fs", 2)
         pulse_end = float(_finite_array(frames["pulse_end_fs"], "pulse_end_fs", ()))
@@ -104,7 +124,8 @@ def render_density_movie(input_path, output_path, *, fps=15):
 
     # Fixed figure coordinates keep the panels and their tick marks stationary
     # as the timestamp and pulse status in the title change.
-    fig = plt.figure(figsize=(10, 6.6), layout="none")
+    fig = Figure(figsize=(10, 6.6), layout="none")
+    FigureCanvasAgg(fig)
     electron_axis = fig.add_axes([0.075, 0.405, 0.32, 0.485])
     proton_axis = fig.add_axes([0.565, 0.405, 0.32, 0.485])
     alignment_axis = fig.add_axes([0.075, 0.11, 0.84, 0.21])
@@ -186,25 +207,9 @@ def render_density_movie(input_path, output_path, *, fps=15):
             image.set_array(density[index].ravel())
 
     try:
-        with matplotlib.rc_context(writer_settings), writer.saving(fig, output_path, dpi=100):
+        with rc_context(writer_settings), writer.saving(fig, output_path, dpi=100):
             for index in range(len(times)):
                 draw(index)
                 writer.grab_frame()
     finally:
-        plt.close(fig)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("frames", type=Path, help="Input NPZ frame archive")
-    parser.add_argument("output", type=Path, help="Output .mov, .mp4, or .gif")
-    parser.add_argument("--fps", type=int, default=15, help="Playback frames per second")
-    args = parser.parse_args()
-    try:
-        render_density_movie(args.frames, args.output, fps=args.fps)
-    except (KeyError, OSError, ValueError) as error:
-        parser.exit(1, f"{parser.prog}: {error}\n")
-
-
-if __name__ == "__main__":
-    main()
+        fig.clear()

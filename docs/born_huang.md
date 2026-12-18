@@ -80,11 +80,19 @@ PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python examples/born_huang/h2p_alignment.py
 ```
 
-The example saves `alignment.png` and `trajectory.npz` under
-`workspace/h2p_alignment/`. The trajectory includes wavefunction snapshots
-at the start, pulse center, pulse end, and final time. The example rounds
-each requested time to the nearest propagation step and prints the actual
-snapshot times in femtoseconds.
+If `examples_output/h2p_alignment/` is missing, the example warns before
+prompting for a density movie, DBOC, and nonadiabatic corrections. The movie
+defaults to yes and both corrections default to no. The example saves
+`alignment.png` and `trajectory.npz` in that directory.
+
+When you enable the movie, choose MOV, GIF, or both. MOV is the default
+when FFmpeg is available. The example uses GIF if FFmpeg is missing. It
+saves the selected formats as `density.mov` and/or `density.gif` from
+the same `density_frames.npz` archive.
+It takes a wavefunction snapshot every `steps_per_frame` integration steps
+and at the final time. With the movie disabled, it saves snapshots at the
+start, pulse center, pulse end, and final time. `sample_interval` controls
+the field and alignment samples.
 
 ## Comparison with the effective vibrational rotor
 
@@ -570,33 +578,40 @@ strengths = transition_strengths(initial, final)
 
 ## Electron and proton density movie
 
-The [two-channel density example](../examples/born_huang/h2p_density_movie.py)
-uses the 800 nm alignment pulse with aug-cc-pV5Z, a 4-bohr radial box, and
-$J_\max=20$.
-It saves evenly spaced wavefunction snapshots through the pulse and the
-field-free interval, then reconstructs laboratory-frame electron and proton
-density planes. The electron density combines the $g$ and $u$ amplitudes
-coherently, including their interference. The proton density traces over the
-orthogonal electronic states and counts both protons.
+The [alignment example](../examples/born_huang/h2p_alignment.py) can
+generate a density movie from the alignment trajectory.
 
-```sh
-PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/born_huang/h2p_density_movie.py
+Use `density_movie` with a Born–Huang or vibrational-rotor result for H₂⁺
+that contains wavefunction snapshots and electronic orbitals. Supply the
+propagation FEM-DVR grid and the pulse end time in atomic units.
+
+```python
+from born_oppenheimer_dynamics.density_movie import density_movie
+
+density_movie(
+    result,
+    output_dir / "density.mov",
+    grid=calculation.grid,
+    pulse_end=pulse.t_end,
+    frames_path=output_dir / "density_frames.npz",
+)
 ```
 
-The example saves `born_huang_snapshots.npz`, `density_frames.npz`, and a MOV
-under `workspace/h2plus_born_huang_density_movie/`. The movie uses fixed axes and
-color scales and plays at 15 fps across the full time window. MOV and MP4 require
-FFmpeg or `imageio-ffmpeg`. Use `--movie-format gif` for Pillow or `--frames-only`
-to save the frame archive for later encoding.
+The renderer supports GIF, MOV, and MP4. MOV and MP4 require FFmpeg or
+`imageio-ffmpeg`. `render_density_movie` can render a saved frame archive
+without reconstructing the densities again. The Born–Huang reconstruction
+uses all retained channels, including $\Sigma$, $\Pi$, and $\Delta$. The
+electron density includes their interference, and the proton density sums
+the contributions of the orthogonal electronic channels. With a CAP, the
+full-space integral of the electron density is the surviving wavefunction
+norm, and the integral of the proton density is twice that norm.
 
-`compute_h2plus_gto_sigma_channels(include_orbitals=True, ...)` retains the
-phase-tracked electronic coefficients used for the transition dipole. Include
-the propagated interior radial nodes in its electronic grid. The result saves
-the selected coefficients and basis definition alongside the nuclear snapshots.
-Reload it with `BornHuangResult.from_npz(path)`, or pass
-`--snapshots path/to/born_huang_snapshots.npz` to the movie example to reuse a
-saved calculation.
+Set `include_orbitals=True` when computing the electronic channels to
+retain the phase-tracked coefficients at the interior radial nodes.
+`BornHuangResult.save()` stores the orbitals and basis definition alongside
+the wavefunction snapshots. Reload the trajectory with
+`BornHuangResult.from_npz(path)` and pass it to `density_movie` with the
+matching FEM-DVR grid and pulse end time.
 
 ## Atabek-code benchmark
 

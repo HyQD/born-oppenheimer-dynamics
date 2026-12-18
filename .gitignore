@@ -8,6 +8,7 @@ dist/
 htmlcov/
 .venv/
 workspace/
+examples_output/
 /h2plus_vibrational_rotor.npz
 /h2plus_vibrational_rotor_dressing.npz
 /h2plus_vibrational_rotor_orbitals.npz

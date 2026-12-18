@@ -143,8 +143,8 @@ retained ℓ values, electric field, and iterative-solver diagnostics. Use
 `sample_interval` to reduce the number of stored time samples and
 `result.save("result.npz")` to write a compressed archive.
 
-See [`vibrational_rotor_h2plus.py`](../examples/vib_rotor/vibrational_rotor_h2plus.py) for
-a complete calculation and plots.
+See [`h2p_alignment.py`](../examples/vib_rotor/h2p_alignment.py) for
+a complete calculation and alignment plot.
 
 ## Field-dressed wavefunction snapshots
 
@@ -176,6 +176,13 @@ of the nuclear wavefunction. The dressing interpolates state-resolved gaps and
 dipoles linearly, while the rotor interpolates the tabulated polarizability
 with a cubic spline. Refine the electronic radial grid to converge both.
 
+By default, the dressing rejects dipole-allowed resonances at or between
+the active radial nodes. For a fixed-grid diagnostic, `run()` accepts
+`nodewise_dressing=True` to check resonance only at the active nodes and
+evaluate the undamped coefficients there. The result archive records this
+choice. A grid containing a resonance generally lies outside the validity
+of the off-resonant approximation.
+
 ```python
 middle_time = calculation.initial_time + (calculation.n_steps // 2) * calculation.time_step
 result = calculation.run(
@@ -206,9 +213,8 @@ $1/R$ factor of the physical nuclear wavefunction. A real-space reconstruction
 also requires the corresponding electronic eigenfunctions in the same phase
 convention as the transition data.
 
-See [`vibrational_rotor_h2plus_dressing.py`](../examples/vib_rotor/vibrational_rotor_h2plus_dressing.py)
-for a runnable 800 nm example with snapshots at the start, center, and end of
-the pulse.
+See [`h2p_alignment.py`](../examples/vib_rotor/h2p_alignment.py) for a runnable
+800 nm example with dressed wavefunction snapshots.
 
 ## Electronic density at snapshots
 
@@ -259,34 +265,38 @@ rho = snapshot.electronic_density(
 
 Save the orbital data once with `data.save(...)` and the nuclear and dressing
 snapshots with `result.save(...)`. The snapshots share the orbital data in
-memory. The H2+ dressing example writes both archives and a lab-$z$ density
-cut at the start and center of the pulse.
+memory.
 
-### H2+ alignment density movie
+### H2+ alignment with static or dynamic polarizability
 
-Run from the repo root with the optional PySCF dependencies installed. The
-default QuickTime output uses FFmpeg on `PATH` or the optional Python package
-`imageio-ffmpeg`. The small GTO and DVR calculations can run efficiently with
-one thread.
+Run [h2p_alignment.py](../examples/vib_rotor/h2p_alignment.py) with the
+optional PySCF dependencies installed.
 
 ```sh
 PYTHONPATH=. OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/vib_rotor/vibrational_rotor_h2plus_density_movie.py
+  python examples/vib_rotor/h2p_alignment.py
 ```
 
-The example uses the 800 nm alignment pulse from `vibrational_rotor_h2plus.py`
-and propagates to four times the pulse-end time. It uses cc-pVDZ dynamic
-polarizabilities and a 4-bohr nuclear box to stay below the one-photon crossing
-in the perturbative dressing. The calculation illustrates alignment within
-this radial domain.
+The example prompts for static or frequency-dependent polarizability and
+MOV, GIF, both, or no density movie. It uses the same 800 nm pulse, protonic
+grid, nuclear reduced mass and CAP as the Born–Huang alignment example.
+The grid has three 4-bohr FEM-DVR elements with 15 Gauss–Legendre–Lobatto
+points per element and a Manolopoulos CAP starting at 8 bohr. The electronic
+data use aug-cc-pV5Z. The selected response frequency is used for both the rotor
+Hamiltonian and the dressing. The dynamic calculation uses
+`nodewise_dressing=True` to evaluate the undamped response on the fixed DVR
+nodes because the 12-bohr domain spans the one-photon resonance near
+$R=4.76\,a_0$ for this basis. At stretched bond lengths, the electronic
+response for either polarizability can exceed the weak-field regime.
 
-Pass `--static-polarizability` for the zero-frequency response in both the rotor
-Hamiltonian and the electronic dressing. The laser carrier, grid, and frame
-times are the same for both choices. The static output defaults to
-`workspace/h2plus_density_movie_static`.
+The script saves the electronic data, trajectory and alignment plot under
+`examples_output/vib_rotor/h2p_alignment/`, with filenames suffixed
+`static` or `dynamic`. When the movie is enabled, the shared `density_movie`
+API also saves the density frames and selected movie formats.
 
-The script saves the orbital and rotor archives, samples the densities after
-propagation, and renders a QuickTime movie from `density_frames.npz`. Both panels are
+QuickTime (MOV) output uses FFmpeg on `PATH` or the optional Python package
+`imageio-ffmpeg`. GIF output uses Pillow. The densities are sampled after
+propagation, and both movie panels are
 sections through the laboratory $x$–$z$ plane with the nuclear midpoint as
 origin. The proton number density includes both nuclei at $\pm\mathbf R/2$
 and integrates to twice the nuclear norm over all space. The electronic
@@ -296,13 +306,18 @@ The movie displays the actual simulation time for each frame and keeps the
 axes and color scales fixed throughout playback. The proton density uses a
 square-root color scale.
 
-Use `--frames-only` to stop after saving the numerical results or
-`--movie-format gif` to render with Pillow. To re-render the existing archive
-from the default output directory, run
+Use the shared renderer to create another movie from the saved density
+frames without repeating the simulation.
 
-```sh
-python examples/vib_rotor/plot_vibrational_rotor_h2plus_density.py \
-  workspace/h2plus_density_movie/density_frames.npz \
-  workspace/h2plus_density_movie/h2plus_alignment_density.mov
+```python
+from pathlib import Path
+
+from born_oppenheimer_dynamics.density_movie import render_density_movie
+
+output_dir = Path("examples_output/vib_rotor/h2p_alignment")
+render_density_movie(
+    output_dir / "density_frames_dynamic.npz",
+    output_dir / "density_dynamic.gif",
+)
 ```
 
