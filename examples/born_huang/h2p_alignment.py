@@ -8,8 +8,9 @@ and spherical harmonics, with a Manolopoulos absorber starting at 8 bohr.
 
 Choose DBOC and nonadiabatic corrections independently at startup. The
 example saves the alignment plot and wavefunction trajectory under
-``examples_output/h2p_alignment/``. The optional MOV or GIF shows the
-laboratory-frame electron and two-proton densities from the same snapshots.
+``examples_output/h2p_alignment/``. The optional movies, in MOV or GIF
+format or both, show the laboratory-frame electron and two-proton densities
+from the same snapshots.
 """
 
 import warnings
@@ -23,7 +24,11 @@ from scipy.constants import physical_constants
 
 from born_oppenheimer_dynamics import BornHuangDiatomic, compute_h2plus_gto_channels
 from born_oppenheimer_dynamics.born_huang.stationary_states import BornHuangStateLabel
-from born_oppenheimer_dynamics.density_movie import available_movie_formats, density_movie
+from born_oppenheimer_dynamics.density_movie import (
+    available_movie_formats,
+    density_movie,
+    render_density_movie,
+)
 
 
 def ask_yes_no(question, *, default=False):
@@ -42,21 +47,21 @@ def ask_yes_no(question, *, default=False):
         print("Enter yes or no.")
 
 
-def ask_movie_format():
+def ask_movie_formats():
     if "mov" not in available_movie_formats():
         print("MOV needs FFmpeg. The example will save the movie as a GIF.")
-        return "gif"
+        return ("gif",)
     while True:
         try:
-            answer = input("Movie format (mov/gif) [mov] ").strip().lower()
+            answer = input("Movie format (mov/gif/both) [mov] ").strip().lower()
         except EOFError:
-            return "mov"
-        answer = answer.removeprefix(".")
-        if not answer:
-            return "mov"
+            return ("mov",)
+        answer = answer.removeprefix(".") or "mov"
         if answer in ("mov", "gif"):
-            return answer
-        print("Enter mov or gif.")
+            return (answer,)
+        if answer == "both":
+            return ("mov", "gif")
+        print("Enter mov, gif, or both.")
 
 
 basis = "aug-cc-pV5Z"
@@ -76,7 +81,7 @@ if not output_dir.exists():
     warnings.warn(f"The output directory {output_dir.resolve()} will be created.")
 
 make_movie = ask_yes_no("Make a movie of the electron and proton densities?", default=True)
-movie_format = ask_movie_format() if make_movie else None
+movie_formats = ask_movie_formats() if make_movie else ()
 dboc = ask_yes_no("Include DBOC?")
 non_adiabatic = ask_yes_no("Include nonadiabatic corrections?")
 output_dir.mkdir(parents=True, exist_ok=True)
@@ -146,11 +151,16 @@ print(f"Final norm {result.norms[-1]:.12f}")
 print(f"Saved {len(result.snapshots)} snapshots and the alignment plot to {output_dir}")
 
 if make_movie:
+    frames_path = output_dir / "density_frames.npz"
     movie_path = density_movie(
         result,
-        output_dir / f"density.{movie_format}",
+        output_dir / f"density.{movie_formats[0]}",
         grid=calculation.grid,
         pulse_end=pulse.t_end,
-        frames_path=output_dir / "density_frames.npz",
+        frames_path=frames_path,
     )
     print(f"Saved the density movie to {movie_path}")
+    for movie_format in movie_formats[1:]:
+        movie_path = output_dir / f"density.{movie_format}"
+        render_density_movie(frames_path, movie_path)
+        print(f"Saved the density movie to {movie_path}")

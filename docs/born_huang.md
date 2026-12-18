@@ -85,9 +85,10 @@ prompting for a density movie, DBOC, and nonadiabatic corrections. The movie
 defaults to yes and both corrections default to no. The example saves
 `alignment.png` and `trajectory.npz` in that directory.
 
-When you enable the movie, choose MOV or GIF. MOV is the default when
-FFmpeg is available. The example uses GIF if FFmpeg is missing. It saves
-the movie as `density.mov` or `density.gif` alongside `density_frames.npz`.
+When you enable the movie, choose MOV, GIF, or both. MOV is the default
+when FFmpeg is available. The example uses GIF if FFmpeg is missing. It
+saves the selected formats as `density.mov` and/or `density.gif` from
+the same `density_frames.npz` archive.
 It takes a wavefunction snapshot every `steps_per_frame` integration steps
 and at the final time. With the movie disabled, it saves snapshots at the
 start, pulse center, pulse end, and final time. `sample_interval` controls
