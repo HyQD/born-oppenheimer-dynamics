@@ -171,7 +171,9 @@ def test_vibrational_rotor_movie_uses_dressed_snapshot_density():
     frames = density_frames(
         result, grid=calculation.grid, pulse_end=0.1,
         electron_axis=AXIS, proton_axis=AXIS, n_theta=N_THETA, n_phi=N_PHI,
+        response_frequency_au=0.0,
     )
+    assert frames["response_frequency_au"] == 0.0
     x, z = np.meshgrid(AXIS, AXIS)
     points = np.stack((x, np.zeros_like(x), z), axis=-1)
     for i, snapshot in enumerate(snapshots):

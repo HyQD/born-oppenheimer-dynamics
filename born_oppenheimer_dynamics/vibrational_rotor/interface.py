@@ -375,6 +375,7 @@ class VibrationalRotorDiatomic:
         sample_dressing=False,
         snapshot_times=(),
         complex_envelope=None,
+        nodewise_dressing=False,
     ) -> VibrationalRotorResult:
         """Propagate the initial state and return sampled observables.
 
@@ -383,6 +384,8 @@ class VibrationalRotorDiatomic:
         Electronic transition data and the response frequency come from
         ``surfaces``. ``complex_envelope(t)`` may supply a custom representation
         of the real dynamic field as ``Re(envelope(t) * exp(-i*omega*t))``.
+        ``nodewise_dressing=True`` restricts resonance checks to the active
+        radial nodes for an undamped, fixed-grid diagnostic.
         ``snapshot_times`` must lie on the actual propagation grid. Snapshots
         can also be requested between ordinary observable samples. They share
         any electronic orbitals supplied with ``surfaces`` for density evaluation.
@@ -391,6 +394,10 @@ class VibrationalRotorDiatomic:
             raise TypeError("sample_dressing must be a boolean.")
         if complex_envelope is not None and not sample_dressing:
             raise ValueError("complex_envelope requires sample_dressing=True.")
+        if not isinstance(nodewise_dressing, (bool, np.bool_)):
+            raise TypeError("nodewise_dressing must be a boolean.")
+        if nodewise_dressing and not sample_dressing:
+            raise ValueError("nodewise_dressing requires sample_dressing=True.")
         snapshot_steps = self._snapshot_steps(snapshot_times)
         state = self.initial_state.copy()
         indices = list(range(0, self.n_steps + 1, self.sample_interval))
@@ -421,7 +428,9 @@ class VibrationalRotorDiatomic:
                 frequency=self.surfaces.response_frequency,
                 complex_envelope=complex_envelope,
                 **options,
-            ).prepare(self.r, self.fields, self.electric_field)
+            ).prepare(
+                self.r, self.fields, self.electric_field, nodewise=nodewise_dressing
+            )
             state_labels = transitions.state_labels
             dressing_samples = np.empty(
                 (len(indices), len(state_labels), len(self.r), 3), dtype=np.complex128
@@ -535,4 +544,5 @@ class VibrationalRotorDiatomic:
             dressing_coefficients=dressing_samples,
             dressing_state_labels=state_labels,
             snapshots=tuple(snapshots),
+            nodewise_dressing=bool(nodewise_dressing),
         )

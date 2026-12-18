@@ -96,6 +96,8 @@ class VibrationalRotorResult:
     ``times[i]`` and is normalized with the FEM-DVR quadrature weights:
     ``radial_probability[i] @ radial_weights == norms[i]``.
     Optional ``dressing_coefficients`` has axes ``(time, state, R, xyz)``.
+    ``nodewise_dressing`` records whether resonance checks were restricted to
+    the radial nodes.
     ``snapshots`` holds the nuclear and electronic factors at requested times.
     """
 
@@ -120,6 +122,7 @@ class VibrationalRotorResult:
     dressing_coefficients: np.ndarray | None = None
     dressing_state_labels: tuple[str, ...] = ()
     snapshots: tuple[VibrationalRotorSnapshot, ...] = ()
+    nodewise_dressing: bool = False
 
     @property
     def expec_r(self):
@@ -147,6 +150,7 @@ class VibrationalRotorResult:
         if self.dressing_coefficients is not None:
             optional["dressing_coefficients"] = self.dressing_coefficients
             optional["dressing_state_labels"] = np.asarray(self.dressing_state_labels)
+            optional["nodewise_dressing"] = self.nodewise_dressing
         if self.snapshots:
             optional["snapshot_times"] = np.asarray([s.time for s in self.snapshots])
             optional["snapshot_nuclear_states"] = np.stack(

@@ -128,6 +128,20 @@ def test_resonance_crossing_between_rotor_nodes_and_field_free_limit():
     with pytest.raises(ValueError, match="resonant.*R=1.5 bohr"):
         dressing.prepare(R[::2], (pulse,), pulse)
 
+    sample = dressing.prepare(R[::2], (pulse,), pulse, nodewise=True)
+    time = 4.0
+    expected = np.concatenate([
+        dressing.prepare(np.array([radius]), (pulse,), pulse)(time)
+        for radius in R[::2]
+    ], axis=1)
+    np.testing.assert_allclose(sample(time), expected)
+
+    resonant = ElectronicDressing(
+        transitions(gaps=(OMEGA, 0.12, 0.14)), frequency=OMEGA
+    )
+    with pytest.raises(ValueError, match="resonant.*R=1 bohr"):
+        resonant.prepare(R[::2], (pulse,), pulse, nodewise=True)
+
     sample = dressing.prepare(R[::2], (), lambda time: 0.0)
     np.testing.assert_array_equal(sample(0.0), np.zeros((1, 2, 3)))
 

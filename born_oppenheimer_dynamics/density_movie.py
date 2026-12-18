@@ -71,6 +71,7 @@ def density_frames(
     proton_axis=None,
     n_theta=None,
     n_phi=16,
+    response_frequency_au=None,
 ):
     """Reconstruct electron and two-proton number densities in the lab x-z plane.
 
@@ -80,6 +81,7 @@ def density_frames(
     in atomic units. The symmetric axes are in bohr and apply to both x and z
     in their respective panels. The returned mapping uses the renderer's
     frame-archive keys, with densities in bohr**-3 and times in femtoseconds.
+    Supply ``response_frequency_au`` to label the movie's polarizability.
     """
     if not isinstance(result, (BornHuangResult, VibrationalRotorResult)):
         raise TypeError("result must be a BornHuangResult or VibrationalRotorResult.")
@@ -87,6 +89,10 @@ def density_frames(
     if not snapshots:
         raise ValueError("Density frames require wavefunction snapshots.")
     pulse_end = _finite_real(pulse_end, "pulse_end")
+    if response_frequency_au is not None:
+        response_frequency_au = _finite_real(
+            response_frequency_au, "response_frequency_au"
+        )
     if not (
         np.array_equal(result.radial_grid, grid.r[1:-1])
         and np.array_equal(result.radial_weights, grid.weights[1:-1])
@@ -134,7 +140,7 @@ def density_frames(
         n_theta=n_theta, n_phi=n_phi,
     )
     protons = _proton_frames(snapshots, grid, proton_axis, j, projection, electronic_channel)
-    return dict(
+    frames = dict(
         times_fs=_AU_TO_FS * np.asarray([snapshot.time for snapshot in snapshots]),
         pulse_end_fs=_AU_TO_FS * pulse_end,
         field_times_fs=_AU_TO_FS * result.times,
@@ -147,6 +153,9 @@ def density_frames(
         electronic_density=electrons,
         proton_density=protons,
     )
+    if response_frequency_au is not None:
+        frames["response_frequency_au"] = response_frequency_au
+    return frames
 
 
 def density_movie(
